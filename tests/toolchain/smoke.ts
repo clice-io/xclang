@@ -341,7 +341,7 @@ if (since("23.1.2.10")) {
 
 /// A COFF object's header has no compile time for MinGW targets, as GNU
 /// tools write it, and has it for MSVC ones, as link.exe /INCREMENTAL wants
-/// (patches/0014, from 23.1.2.10).
+/// (LLVM 23.1.6, and patches/0014 from 23.1.2.10 before it).
 if (since("23.1.2.10")) {
   const bare = write("stamp.c", "int stamp(void) { return 0; }\n");
   for (const [target, zero] of [["x86_64-w64-mingw32", true], ["x86_64-pc-windows-msvc", false]] as const) {

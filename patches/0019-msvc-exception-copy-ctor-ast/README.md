@@ -43,17 +43,19 @@ importer that includes the header the module includes.
   reviewed since 2025-07; the fixes above are not on it.
 - From: #114075 at 4698bff9789ee73a2161f49ba509b0ce705ec49f, rebased onto
   23.1.5, with the changes above.
-- Checked: applies to 23.1.5 with `patch -F0` after the patches before it.
-  A clang 23.1.5 with assertions, built with the series, passes both tests
-  and clang's Modules, PCH, CodeGenCXX, SemaCXX and ClangScanDeps tests.
-  With one fix taken out, the modules test fails: without the order, six
-  builds of one module with 33 thrown types gave six different BMIs;
-  without `lookup()`, `wasDeclEmitted` asserts on the null constructor;
-  without `wasDeclEmitted`, `GetDeclRef` asserts on a declaration the
-  reduced BMI dropped; without the first declarations, the importer that
-  includes the header loses the constructor. #114075 as it is gives
-  another BMI on each build and asserts on the dropped declaration. xclang 23.1.5.1 writes xclang#27's `_CT??_R0?AUgmf_error@@@88`,
-  without the constructor. The smoke test builds that module twice for
-  both MSVC targets on every host, wants the same BMI, and the importer's
-  catchable type with the constructor: it passes on the six hosts of run
+- Checked: applies to 23.1.5 and 23.1.6 with `patch -F0` after the patches
+  before it; 23.1.6 changed none of its files. A clang 23.1.5 with
+  assertions, built with the series, passes both tests and clang's Modules,
+  PCH, CodeGenCXX, SemaCXX and ClangScanDeps tests. With one fix taken out,
+  the modules test fails: without the order, six builds of one module with
+  33 thrown types gave six different BMIs; without `lookup()`,
+  `wasDeclEmitted` asserts on the null constructor; without
+  `wasDeclEmitted`, `GetDeclRef` asserts on a declaration the reduced BMI
+  dropped; without the first declarations, the importer that includes the
+  header loses the constructor. #114075 as it is gives another BMI on each
+  build and asserts on the dropped declaration. xclang 23.1.5.1 writes
+  xclang#27's `_CT??_R0?AUgmf_error@@@88`, without the constructor. The
+  smoke test builds that module twice for both MSVC targets on every host,
+  wants the same BMI, and the importer's catchable type with the
+  constructor: it passes on the six hosts of run
   [43243869198](https://github.com/clice-io/xclang/actions/runs/43243869198).

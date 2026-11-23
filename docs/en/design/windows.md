@@ -209,12 +209,12 @@ Windows code builds without changes.
 
 ## The Same Bytes from Every Link
 
-xclang omits PE/COFF timestamps ([patch 0014](../reference/patches.md)) so
-repeated compiles and links produce identical binaries. In large PGO and
-ThinLTO links (such as clice's 600 MB `clice.exe`), `lld-link` previously
-indexed call-graph profile ordering by function name, causing `static`
-functions with the same name in different objects to overwrite one another's
-profile weight depending on hash-table memory addresses;
+COFF objects for MinGW targets carry no timestamp, as LLVM writes them for
+windows-gnu targets, so repeated compiles produce identical objects. In large
+PGO and ThinLTO links (such as clice's 600 MB `clice.exe`), `lld-link`
+previously indexed call-graph profile ordering by function name, causing
+`static` functions with the same name in different objects to overwrite one
+another's profile weight depending on hash-table memory addresses;
 [patch 0017](../reference/patches.md) keeps the first entry so every link
 produces the same bytes.
 

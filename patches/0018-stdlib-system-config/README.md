@@ -53,8 +53,8 @@ before the one without a vendor (`Gnu.cpp`).
   libstdc++ (Linux), linked `/usr/lib/libc++.1.dylib` (macOS, the fetched
   SDK) and Microsoft's STL (MSVC, the fetched SDK, clang and clang-cl);
   `config-file-stdlib.c` and the config-file, cl-options and
-  stdlibxx-isystem driver tests pass. Applies to 23.1.3 and 23.1.5 with
-  `patch -F0` after the patches before it; 23.1.3, 23.1.4 and 23.1.5 changed
+  stdlibxx-isystem driver tests pass. Applies to 23.1.3, 23.1.5 and 23.1.6
+  with `patch -F0` after the patches before it; 23.1.3 to 23.1.6 changed
   none of its files. Alpine's triple (added for 23.1.5.3, on 23.1.5): the
   smoke test's and tests/cmake's `-stdlib=platform` programs on Alpine 3.24
   with its g++, x64 and arm64, pass with it (release run 45012646652 on
