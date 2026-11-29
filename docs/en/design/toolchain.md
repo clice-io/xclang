@@ -157,19 +157,77 @@ prints its `-cc1` command with `llvm` as the program and `"clang"` before
 Tools that parse `clang -###` output must scan for `"-cc1"` rather than
 assuming `"-cc1"` is the first argument after the executable path.
 
+## The Allocator
+
+Every host's programs, `bin/llvm` and the others in `bin/`, allocate with
+mimalloc 2.5.3 in place of the C library's `malloc`: its single object,
+linked into each, built for the architecture's baseline as LLVM is
+(`MI_NO_OPT_ARCH`: mimalloc 2 otherwise asks for ARMv8.1 of arm64).
+`checkAllocator` in `toolchain/toolchain.ts` checks every program, and the
+smoke tests that `clang` allocates with it (`MIMALLOC_VERBOSE`). How the
+object takes the C library's place differs by host:
+
+- **Linux (glibc)**: it defines `malloc`, `free` and the rest
+  (`MI_OVERRIDE`), which the program exports, as glibc defines them too:
+  glibc's own allocations (`strdup`, `getline`) are mimalloc's as well, as
+  with `LD_PRELOAD`.
+- **Linux (musl)**: the same, in a static program, and musl's internal
+  `__libc_malloc` and `__libc_free` too, so that none of musl's allocator
+  is linked ([the musl hosts](#the-musl-hosts)).
+- **Windows (MinGW)**: mimalloc overrides nothing of UCRT's itself
+  (mingw-w64's headers define `_DLL`, for which it leaves the C runtime
+  alone), and LLVM's own way, `LLVM_INTEGRATED_CRT_ALLOC`, takes the MSVC
+  runtime only.
+  [`toolchain/mimalloc/ucrt.c`](https://github.com/clice-io/xclang/blob/main/toolchain/mimalloc/ucrt.c)
+  defines every function of UCRT that allocates a block or takes one
+  (`malloc`, `free`, `_strdup`, `_aligned_malloc` and the rest) on
+  mimalloc's, each with the `__imp_` pointer that calls through `dllimport`
+  declarations go through: no program imports any of them, and no block of
+  UCRT's heap reaches mimalloc's `free`.
+- **macOS**: it defines `malloc` and the rest for the program's own calls,
+  and makes its malloc zone the default one, which the system's libraries
+  allocate from.
+
+`libclang` has no allocator of its own: a tool on it links the one it
+chooses.
+
+Measured on GitHub's runners with 23.1.5.3's compiler built again with
+mimalloc, from the same source and profile, against 23.1.5.3 itself: the
+median over five runners of each host of mimalloc's ratio (lower is
+better). Compile times span the fmt, lua and `std` builds (`tests/bench`)
+at `-fsyntax-only`, `-O0 -g` and `-O2`. The link is a small `libclang` tool
+linked with ThinLTO and no cache, by `lld` run directly. The frontend is
+`clang -fsyntax-only` over clang's Sema sources and abseil, its peak memory
+the span of the files' median and largest:
+
+| host | compile | link | link peak memory | frontend | frontend peak memory |
+|---|---|---|---|---|---|
+| Linux x64 | 0.89–1.05 | 0.94 | 0.85 | 0.90 | 1.05–1.12 |
+| Linux arm64 | 0.80–0.92 | 0.91 | 0.69 | 0.82–0.83 | 1.05–1.10 |
+| Windows x64 | 0.94–1.01 | 0.89 | 1.02 | 0.96–0.97 | 1.01–1.02 |
+| Windows arm64 | 0.92–0.98 | 0.90 | 0.95 | 0.95–0.97 | 0.95–1.01 |
+| macOS arm64 | 0.90–1.21 | 0.94 | 0.65 | 0.96–1.00 | 1.00–1.02 |
+| macOS x64 | 0.91–1.02 | 0.79 | 0.73 | 0.96–0.99 | 1.00–1.01 |
+
+On Linux x64 mimalloc starts a process about 2 ms later (0.5 ms on arm64),
+preloaded as linked in, which lua's 34 small files show (1.05 at `-O0 -g`);
+past that, a compile is faster. On Linux the frontend holds 5 to 12% more
+memory at its peak, as on the musl hosts. On the virtual Macs one file's
+time varies more than the two builds differ: the `std` build at `-O2`,
+1.21 on macOS arm64 here, took 0.56 to 0.86 of 23.1.5.3's time in seven
+interleaved rounds on each of three other runners.
+
 ## The musl Hosts
 
 The `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` toolchains
 are cross-compiled on Linux x64 for xclang's own
 [musl targets](../guide/cross-compiling.md#musl-targets): `bin/llvm` and the
 other programs are static, with no program interpreter and no dynamic
-section, so they run on any Linux. Beyond that, their build differs from the
-glibc hosts' in two flags, which `checkMusl` in `toolchain/toolchain.ts`
-checks in every program:
+section, so they run on any Linux. They allocate with mimalloc as every host
+does ([the allocator](#the-allocator)), and none of musl's allocator is
+linked. Beyond that, their build differs from the glibc hosts' in one flag,
+which `checkAllocator` in `toolchain/toolchain.ts` checks in every program:
 
-- **mimalloc in place of musl's `malloc`**: the programs link mimalloc
-  2.5.3's single object (`MI_OVERRIDE`). It also defines musl's internal
-  `__libc_malloc` and `__libc_free`, so none of musl's allocator is linked.
 - **8 MiB thread stacks** (`-Wl,-z,stack-size=8388608`): musl gives a thread
   128 KiB of stack, and LLVM sets a thread's stack size only on Apple
   systems and AIX. `lld` runs its parallel work and ThinLTO's backends on
@@ -177,10 +235,10 @@ checks in every program:
   below crashed in `lld`.
 
 Measured for 23.1.5.3 on GitHub's Linux x64 and arm64 runners against the
-glibc hosts' toolchain of 23.1.5.2, built with the same profile and
-compiling for the same target, median of three runners (time relative to
-glibc, lower is faster; mimalloc 2.5.3 built for ARMv8.1 on arm64 there,
-the release's for the baseline). Compile times span the fmt, lua and `std`
+glibc hosts' toolchain of 23.1.5.2, on glibc's `malloc` then, built with the
+same profile and compiling for the same target, median of three runners
+(time relative to glibc, lower is faster; mimalloc 2.5.3 built for ARMv8.1
+on arm64 there, the release's for the baseline). Compile times span the fmt, lua and `std`
 builds (`tests/bench`); the link is a small `libclang` tool linked with
 ThinLTO and no cache:
 

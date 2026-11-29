@@ -305,7 +305,7 @@ Full option lists are in the [CMake API](../reference/cmake-api.md) and the
   static program on musl's `malloc` unless it links another, and musl's
   `malloc` is slow for `clang`'s many small allocations
   ([the musl hosts](../design/toolchain.md#the-musl-hosts)): link an
-  allocator into the tool, as xclang's own musl hosts link mimalloc. Its
+  allocator into the tool, as xclang's own programs link mimalloc. Its
   threads have musl's 128 KiB of stack unless it asks for more, which
   `clang` on a thread needs
   ([thread stacks](../guide/cross-compiling.md#musl-targets)).
