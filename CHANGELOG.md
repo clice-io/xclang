@@ -8,6 +8,10 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
+## [23.1.6.1](https://github.com/clice-io/xclang/releases/tag/23.1.6.1) — 2026-11-29
+
+Built by 23.1.5.3.
+
 - **LLVM 23.1.6.** Among its fixes: miscompiles in the loop vectorizer
   (llvm/llvm-project#229927, llvm/llvm-project#237409,
   llvm/llvm-project#230676), the inference of which arguments a function
@@ -37,6 +41,9 @@ the [patches](docs/en/reference/patches.md) of its tag.
   Windows x64. On Linux the frontend holds 5 to 12% more memory at its
   peak, and on x64 a process starts 2 ms later
   ([the allocator](docs/en/design/toolchain.md#the-allocator)).
+- **Vendor SDKs: the version table of 11-30**: the presets of GitHub's
+  runner images now (the Windows images have Visual Studio 2026
+  18.12.12412.261).
 
 ## [23.1.5.3](https://github.com/clice-io/xclang/releases/tag/23.1.5.3) — 2026-11-22
 
