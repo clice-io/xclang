@@ -166,11 +166,16 @@ const REPACK = [
 ];
 const kindOf = (file: string): "full" | "repack" | "read" =>
   FULL.some((r) => r.test(file)) ? "full" : REPACK.some((r) => r.test(file)) ? "repack" : "read";
+/// The files that differ between two commits, tree to tree. A run of an
+/// exp branch whose changes reached main squashed is on a commit outside
+/// main's history, which GitHub's compare would diff from the merge base,
+/// the whole change; fetched when this checkout lacks it.
 const changed = (from: string, to: string): string[] | null => {
-  const out = api<{ files?: { filename: string }[] }>(`repos/${REPO}/compare/${from}...${to}`);
-  return out ? (out.files ?? []).map((f) => f.filename) : null;
+  if (git(["cat-file", "-e", `${from}^{commit}`]).status !== 0) git(["fetch", "--quiet", "origin", from]);
+  const diff = git(["diff", "--name-only", from, to]);
+  return diff.status === 0 ? diff.stdout.split("\n").filter(Boolean) : null;
 };
-const since = changed(tagSha, main) ?? common.fail(`what changed since ${L}: GitHub did not answer`);
+const since = changed(tagSha, main) ?? common.fail(`what changed since ${L}: git could not diff ${tagSha.slice(0, 9)} and ${main.slice(0, 9)}`);
 const full = since.filter((f) => kindOf(f) === "full");
 const read = since.filter((f) => kindOf(f) === "read");
 const llvmMoved = !L.startsWith(`${llvm}.`);
