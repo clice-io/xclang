@@ -733,6 +733,37 @@ ${types.map((t) => `export inline void throw_${t}() { throw ${t}(); }`).join("\n
   }
 }
 
+/// An alias template that a named module exports, and deduces arguments
+/// for, deduces them in an importer that includes the class template's
+/// header too: one guide, not two that make the deduction ambiguous
+/// (patches/0020, from 23.1.6.1; llvm/llvm-project#245967).
+if (since("23.1.6.1")) {
+  write("box.hpp", `template <class T>
+struct Box {
+  template <class U>
+  Box(U) {}
+};
+
+template <class T>
+Box(T) -> Box<T>;
+`);
+  const module = write("err.cppm", `module;
+#include "box.hpp"
+export module err;
+export template <class T>
+using Err = Box<T>;
+auto seed = Err(0);
+`);
+  const user = write("err-user.cpp", `#include "box.hpp"
+import err;
+auto result = Err(42);
+`);
+  const pcm = path.join(work, "err.pcm");
+  if (run(tool("clang++"), ["-std=c++20", "--precompile", module, "-o", pcm]) !== undefined) {
+    run(tool("clang++"), ["-std=c++20", `-fmodule-file=err=${pcm}`, "-fsyntax-only", user]);
+  }
+}
+
 /// The platform's C++ library (patches/0018, from 23.1.2.11): -stdlib=platform,
 /// and -stdlib=libstdc++, select every target's <triple>-system.cfg, for
 /// each spelling of the triple, and /clang:-stdlib=platform clang-cl's
