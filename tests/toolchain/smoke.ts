@@ -341,7 +341,7 @@ if (since("23.1.2.10")) {
 
 /// A COFF object's header has no compile time for MinGW targets, as GNU
 /// tools write it, and has it for MSVC ones, as link.exe /INCREMENTAL wants
-/// (patches/0014, from 23.1.2.10).
+/// (LLVM 23.1.6, and patches/0014 from 23.1.2.10 before it).
 if (since("23.1.2.10")) {
   const bare = write("stamp.c", "int stamp(void) { return 0; }\n");
   for (const [target, zero] of [["x86_64-w64-mingw32", true], ["x86_64-pc-windows-msvc", false]] as const) {
@@ -730,6 +730,37 @@ ${types.map((t) => `export inline void throw_${t}() { throw ${t}(); }`).join("\n
     if (!symbols.some((line) => line.includes("??0gmf_error@@QEAA@AEBU0@@Z"))) {
       failures.push(`${a}-pc-windows-msvc: the catchable type of gmf_error, thrown in a module, has no copy constructor: ${symbols.join(", ")}`);
     }
+  }
+}
+
+/// An alias template that a named module exports, and deduces arguments
+/// for, deduces them in an importer that includes the class template's
+/// header too: one guide, not two that make the deduction ambiguous
+/// (patches/0020, from 23.1.6.1; llvm/llvm-project#245967).
+if (since("23.1.6.1")) {
+  write("box.hpp", `template <class T>
+struct Box {
+  template <class U>
+  Box(U) {}
+};
+
+template <class T>
+Box(T) -> Box<T>;
+`);
+  const module = write("err.cppm", `module;
+#include "box.hpp"
+export module err;
+export template <class T>
+using Err = Box<T>;
+auto seed = Err(0);
+`);
+  const user = write("err-user.cpp", `#include "box.hpp"
+import err;
+auto result = Err(42);
+`);
+  const pcm = path.join(work, "err.pcm");
+  if (run(tool("clang++"), ["-std=c++20", "--precompile", module, "-o", pcm]) !== undefined) {
+    run(tool("clang++"), ["-std=c++20", `-fmodule-file=err=${pcm}`, "-fsyntax-only", user]);
   }
 }
 

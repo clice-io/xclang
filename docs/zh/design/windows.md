@@ -69,7 +69,7 @@ Windows 文件系统不区分大小写，因此 Windows 代码常写成 `#includ
 
 ## 每次链接产出逐字节相同的结果
 
-xclang 省略了 PE/COFF 时间戳（[补丁 0014](../reference/patches.md)），使重复编译和链接能够生成一致的二进制文件。在大型 PGO 与 ThinLTO 链接（例如 clice 600 MB 的 `clice.exe`）中，`lld-link` 过去按函数名索引调用图 profile 排序，导致不同目标文件里的同名 `static` 函数会根据哈希表内存地址互相覆盖 profile 权重；[补丁 0017](../reference/patches.md) 改为保留首个条目，保证每次链接产出的结果逐字节相同。
+MinGW 目标平台的 COFF 目标文件不带时间戳（LLVM 对 windows-gnu 目标平台的写法），使重复编译能够生成一致的目标文件。在大型 PGO 与 ThinLTO 链接（例如 clice 600 MB 的 `clice.exe`）中，`lld-link` 过去按函数名索引调用图 profile 排序，导致不同目标文件里的同名 `static` 函数会根据哈希表内存地址互相覆盖 profile 权重；[补丁 0017](../reference/patches.md) 改为保留首个条目，保证每次链接产出的结果逐字节相同。
 
 ## ASan 的 DLL
 

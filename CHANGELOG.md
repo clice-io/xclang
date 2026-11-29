@@ -8,6 +8,29 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
+- **LLVM 23.1.6.** Among its fixes: miscompiles in the loop vectorizer
+  (llvm/llvm-project#229927, llvm/llvm-project#237409,
+  llvm/llvm-project#230676), the inference of which arguments a function
+  captures (llvm/llvm-project#231536), stack coloring
+  (llvm/llvm-project#237412), the selection DAG (llvm/llvm-project#235279)
+  and x86's APX instructions (llvm/llvm-project#233873); how arm64 MSVC
+  targets pass a class whose template constructor is deleted
+  (llvm/llvm-project#237634); loop simplification, whose output depended on
+  where the compiler's memory lay (llvm/llvm-project#231155); a crash of
+  `ld.lld` on a merged section's symbol past its end
+  (llvm/llvm-project#240732); and libc++'s detection of a program's own
+  `operator new` on macOS, which recent Mach-O linkers defeated
+  (llvm/llvm-project#240482). Patches: **0014** dropped, LLVM 23.1.6 has its
+  fix (llvm/llvm-project#222099): COFF objects for MinGW targets still have
+  no timestamp.
+- **C++20 modules: an exported alias template deduces its arguments after an
+  import.** An importer that includes the header of the class template that
+  a module's exported alias template names, and deduces through the alias
+  (`Err(42)` for `template <class T> using Err = Box<T>;`), was told the
+  deduction was ambiguous between the same guide twice. Patches: **0020**
+  added, llvm/llvm-project#246565 (on LLVM's main for 24) for
+  llvm/llvm-project#245967.
+
 ## [23.1.5.3](https://github.com/clice-io/xclang/releases/tag/23.1.5.3) — 2026-11-22
 
 Built by 23.1.5.2.
