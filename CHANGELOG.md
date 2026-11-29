@@ -30,6 +30,13 @@ the [patches](docs/en/reference/patches.md) of its tag.
   deduction was ambiguous between the same guide twice. Patches: **0020**
   added, llvm/llvm-project#246565 (on LLVM's main for 24) for
   llvm/llvm-project#245967.
+- **Every host's `clang` and `lld` allocate with mimalloc 2.5.3**, as the
+  musl hosts' did. Against 23.1.5.3, compiles are about a tenth faster on
+  Linux (up to a fifth on arm64) and a few percent on Windows and macOS,
+  and ThinLTO links 6 to 21% faster, with 5 to 35% less peak memory but on
+  Windows x64. On Linux the frontend holds 5 to 12% more memory at its
+  peak, and on x64 a process starts 2 ms later
+  ([the allocator](docs/en/design/toolchain.md#the-allocator)).
 
 ## [23.1.5.3](https://github.com/clice-io/xclang/releases/tag/23.1.5.3) — 2026-11-22
 

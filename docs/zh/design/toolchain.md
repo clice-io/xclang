@@ -77,14 +77,37 @@ LLVM 多合一驱动构建未包含的五个工具则在 `bin/` 下编译为独�
 
 解析 `clang -###` 输出的工具应向后扫描查找 `"-cc1"`，而不要假定可执行文件路径后的第一个参数就是 `"-cc1"`。
 
+## 分配器
+
+所有主机的程序（`bin/llvm` 以及 `bin/` 中的其他程序）都用 mimalloc 2.5.3 代替 C 库的 `malloc` 分配内存：每个程序都链接它的单个目标文件，与 LLVM 一样按架构的基线构建（`MI_NO_OPT_ARCH`：否则 mimalloc 2 会要求 arm64 支持 ARMv8.1）。`toolchain/toolchain.ts` 中的 `checkAllocator` 逐个程序检查，冒烟测试则检查 `clang` 确实用它分配内存（`MIMALLOC_VERBOSE`）。这个目标文件取代 C 库分配器的方式因主机而异：
+
+- **Linux（glibc）**：它定义 `malloc`、`free` 等函数（`MI_OVERRIDE`），程序导出这些函数，因为 glibc 也定义了它们：glibc 自己的分配（`strdup`、`getline`）同样走 mimalloc，与 `LD_PRELOAD` 的效果一样。
+- **Linux（musl）**：做法相同，只是程序是静态的，并且还定义了 musl 内部的 `__libc_malloc` 与 `__libc_free`，因此 musl 的分配器一点也不会被链接进来（[musl 主机](#the-musl-hosts)）。
+- **Windows（MinGW）**：mimalloc 自己不替换 UCRT 的任何函数（mingw-w64 的头文件定义了 `_DLL`，遇到它 mimalloc 就不碰 C 运行时），而 LLVM 自己的办法 `LLVM_INTEGRATED_CRT_ALLOC` 只支持 MSVC 运行时。[`toolchain/mimalloc/ucrt.c`](https://github.com/clice-io/xclang/blob/main/toolchain/mimalloc/ucrt.c) 用 mimalloc 的函数定义了 UCRT 中每个分配内存块或接收内存块的函数（`malloc`、`free`、`_strdup`、`_aligned_malloc` 等），并为每个函数定义了经由 `dllimport` 声明调用时所走的 `__imp_` 指针：没有程序导入其中任何一个，UCRT 堆上的内存块也不会落到 mimalloc 的 `free` 手里。
+- **macOS**：它为程序自己的调用定义 `malloc` 等函数，并把自己的 malloc zone 设为默认 zone，系统库也从这个 zone 分配内存。
+
+`libclang` 不带自己的分配器：基于它的工具自行链接所选的分配器。
+
+以下在 GitHub 的 runner 上测量：用同一份源码和 profile、带 mimalloc 重新构建的 23.1.5.3 编译器，对照 23.1.5.3 本身，取每种主机五台 runner 上 mimalloc 比值的中位数（越低越好）。编译耗时取 fmt、lua 与 `std` 各项构建（`tests/bench`）在 `-fsyntax-only`、`-O0 -g` 与 `-O2` 下的范围。链接是由直接运行的 `lld` 用 ThinLTO、不带缓存地链接一个小型 `libclang` 工具。前端是对 clang 的 Sema 源文件与 abseil 运行 `clang -fsyntax-only`，其峰值内存取各文件中位数与最大值的范围：
+
+| 主机 | 编译 | 链接 | 链接峰值内存 | 前端 | 前端峰值内存 |
+|---|---|---|---|---|---|
+| Linux x64 | 0.89–1.05 | 0.94 | 0.85 | 0.90 | 1.05–1.12 |
+| Linux arm64 | 0.80–0.92 | 0.91 | 0.69 | 0.82–0.83 | 1.05–1.10 |
+| Windows x64 | 0.94–1.01 | 0.89 | 1.02 | 0.96–0.97 | 1.01–1.02 |
+| Windows arm64 | 0.92–0.98 | 0.90 | 0.95 | 0.95–0.97 | 0.95–1.01 |
+| macOS arm64 | 0.90–1.21 | 0.94 | 0.65 | 0.96–1.00 | 1.00–1.02 |
+| macOS x64 | 0.91–1.02 | 0.79 | 0.73 | 0.96–0.99 | 1.00–1.01 |
+
+在 Linux x64 上，mimalloc 让每个进程的启动晚约 2 ms（arm64 上为 0.5 ms），预加载与链接进程序都一样，lua 的 34 个小文件能看出这一点（`-O0 -g` 下为 1.05）；除此之外，编译都更快。在 Linux 上，前端的峰值内存多 5% 至 12%，与 musl 主机一样。在虚拟 Mac 上，单个文件的耗时波动比两个构建之间的差别还大：`std` 构建在 `-O2` 下在 macOS arm64 上这里是 1.21，而在另外三台 runner 上各交替运行七轮，耗时为 23.1.5.3 的 0.56 至 0.86。
+
 ## musl 主机
 
-`x86_64-unknown-linux-musl` 与 `aarch64-unknown-linux-musl` 两个主机的工具链在 Linux x64 上用 xclang 自己的 [musl 目标平台](../guide/cross-compiling.md#musl-targets) 交叉编译：`bin/llvm` 等程序都是静态链接的，没有程序解释器，也没有动态段，可以在任何 Linux 上运行。除此之外，它们的构建与 glibc 主机只差两个参数，`toolchain/toolchain.ts` 中的 `checkMusl` 会逐个程序检查：
+`x86_64-unknown-linux-musl` 与 `aarch64-unknown-linux-musl` 两个主机的工具链在 Linux x64 上用 xclang 自己的 [musl 目标平台](../guide/cross-compiling.md#musl-targets) 交叉编译：`bin/llvm` 等程序都是静态链接的，没有程序解释器，也没有动态段，可以在任何 Linux 上运行。它们与所有主机一样用 mimalloc 分配内存（[分配器](#the-allocator)），musl 的分配器一点也不会被链接进来。除此之外，它们的构建与 glibc 主机只差一个参数，`toolchain/toolchain.ts` 中的 `checkAllocator` 会逐个程序检查：
 
-- **用 mimalloc 代替 musl 的 `malloc`**：程序链接 mimalloc 2.5.3 的单个目标文件（`MI_OVERRIDE`）。它同时定义了 musl 内部的 `__libc_malloc` 与 `__libc_free`，因此 musl 的分配器一点也不会被链接进来。
 - **8 MiB 线程栈**（`-Wl,-z,stack-size=8388608`）：musl 只给线程 128 KiB 的栈，而 LLVM 只在 Apple 系统和 AIX 上设置线程栈大小。`lld` 的并行任务和 ThinLTO 的后端都跑在这样的线程上。不加这个参数时，下面基准测试中的每次 ThinLTO 链接都会让 `lld` 崩溃。
 
-以下为 23.1.5.3 在 GitHub 的 Linux x64 与 arm64 runner 上的测量结果，对照的是 23.1.5.2 的 glibc 主机工具链，两者使用同一份 profile、编译同一个目标平台，取三台 runner 的中位数（相对 glibc 的耗时比值，越低越快；其中 arm64 上的 mimalloc 2.5.3 按 ARMv8.1 构建，发布版本则按基线架构构建）。编译耗时取 fmt、lua 与 `std` 各项构建（`tests/bench`）的范围；链接是用 ThinLTO、不带缓存地链接一个小型 `libclang` 工具：
+以下为 23.1.5.3 在 GitHub 的 Linux x64 与 arm64 runner 上的测量结果，对照的是 23.1.5.2 的 glibc 主机工具链（当时用的是 glibc 的 `malloc`），两者使用同一份 profile、编译同一个目标平台，取三台 runner 的中位数（相对 glibc 的耗时比值，越低越快；其中 arm64 上的 mimalloc 2.5.3 按 ARMv8.1 构建，发布版本则按基线架构构建）。编译耗时取 fmt、lua 与 `std` 各项构建（`tests/bench`）的范围；链接是用 ThinLTO、不带缓存地链接一个小型 `libclang` 工具：
 
 | 分配器 | 编译，Linux x64 | 编译，Linux arm64 | 链接，Linux x64 | 链接，Linux arm64 |
 |---|---|---|---|---|
