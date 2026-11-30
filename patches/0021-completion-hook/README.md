@@ -63,4 +63,8 @@ start with its call.
   hook: one that produces the results of a member access replaces Sema's,
   one that leaves an ordinary name to Sema has Sema's, and the type it gives
   `f({.x = 1, .^})` from the overloads, asked before the point, gives the
-  designators of `A`, with the `{` location.
+  designators of `A`, with the `{` location. It passes against a clang
+  23.1.6 with assertions and ASan, built with the series, whose
+  CodeCompletion and Index tests give what they give without 0021: 472
+  pass, and `Index/complete-arrow-dot.cpp` fails on the context that 0002
+  reports.
