@@ -67,4 +67,5 @@ start with its call.
   23.1.6 with assertions and ASan, built with the series, whose
   CodeCompletion and Index tests give what they give without 0021: 472
   pass, and `Index/complete-arrow-dot.cpp` fails on the context that 0002
-  reports.
+  reports. The test passes on the eight hosts of run
+  [46462835996](https://github.com/clice-io/xclang/actions/runs/46462835996).
