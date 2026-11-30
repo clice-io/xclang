@@ -8,6 +8,10 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
+## [23.1.6.2](https://github.com/clice-io/xclang/releases/tag/23.1.6.2) — 2026-12-01
+
+Built by 23.1.6.1.
+
 - **libclang: a hook into code completion.** A code-completion consumer can
   give Sema a `CodeCompletionHook` (`CodeCompleteConsumer::getHook()`), whose
   member function for each of Sema's code-completion entry points runs first
