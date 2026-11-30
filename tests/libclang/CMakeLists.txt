@@ -34,6 +34,16 @@ if(TARGET LLVMAArch64AsmParser)
     target_link_libraries(targets PRIVATE ${targets_libraries} LLVMMC LLVMSupport LLVMTargetParser)
 endif()
 
+# Code completion through a CodeCompletionHook (patches/0021), in archives
+# that have it (from 23.1.6.2: tests/libclang/libclang.ts says which).
+if(XCLANG_COMPLETION_HOOK)
+    add_executable(completion completion.cpp)
+    set_target_properties(completion PROPERTIES CXX_STANDARD 17)
+    target_compile_options(completion PRIVATE -fno-rtti)
+    target_include_directories(completion SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
+    target_link_libraries(completion PRIVATE clangFrontend clangSema clangParse clangAST clangLex clangBasic LLVMSupport)
+endif()
+
 # Under xclang's CMake package (tests/cmake), its debug symbols too.
 if(COMMAND xclang_debug_symbols)
     target_compile_options(consumer PRIVATE -g)

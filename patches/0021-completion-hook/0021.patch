@@ -1,0 +1,1131 @@
+diff --git a/clang/include/clang/Parse/Parser.h b/clang/include/clang/Parse/Parser.h
+index 892715a6dac2..e311bf002ac2 100644
+--- a/clang/include/clang/Parse/Parser.h
++++ b/clang/include/clang/Parse/Parser.h
+@@ -5334,6 +5334,7 @@ private:
+   struct DesignatorCompletionInfo {
+     SmallVectorImpl<Expr *> &InitExprs;
+     QualType PreferredBaseType;
++    SourceLocation LBraceLoc;
+   };
+ 
+   /// ParseInitializerWithPotentialDesignator - Parse the 'initializer'
+diff --git a/clang/include/clang/Sema/CodeCompleteConsumer.h b/clang/include/clang/Sema/CodeCompleteConsumer.h
+index 660758cbf572..1d4b92245682 100644
+--- a/clang/include/clang/Sema/CodeCompleteConsumer.h
++++ b/clang/include/clang/Sema/CodeCompleteConsumer.h
+@@ -35,6 +35,7 @@
+ namespace clang {
+ 
+ class ASTContext;
++class CodeCompletionHook;
+ class Decl;
+ class DeclContext;
+ class Expr;
+@@ -1244,6 +1245,10 @@ public:
+                                          bool Braced) {}
+   //@}
+ 
++  /// The hook that sees each of Sema's code-completion entry points before
++  /// Sema completes there, or null (the default) for none.
++  virtual CodeCompletionHook *getHook() { return nullptr; }
++
+   /// Retrieve the allocator that will be used to allocate
+   /// code completion strings.
+   virtual CodeCompletionAllocator &getAllocator() = 0;
+diff --git a/clang/include/clang/Sema/SemaCodeCompletion.h b/clang/include/clang/Sema/SemaCodeCompletion.h
+index 7203b19d5889..c40a828a8c4d 100644
+--- a/clang/include/clang/Sema/SemaCodeCompletion.h
++++ b/clang/include/clang/Sema/SemaCodeCompletion.h
+@@ -30,6 +30,7 @@
+ #include <optional>
+ 
+ namespace clang {
++class CodeCompletionHook;
+ class DeclGroupRef;
+ class MacroInfo;
+ class Scope;
+@@ -150,10 +151,12 @@ public:
+   void CodeCompleteInitializer(Scope *S, Decl *D);
+   /// Trigger code completion for a record of \p BaseType. \p InitExprs are
+   /// expressions in the initializer list seen so far and \p D is the current
+-  /// Designation being parsed.
++  /// Designation being parsed. \p LBraceLoc is the location of the
++  /// initializer list's '{'.
+   void CodeCompleteDesignator(const QualType BaseType,
+                               llvm::ArrayRef<Expr *> InitExprs,
+-                              const Designation &D);
++                              const Designation &D,
++                              SourceLocation LBraceLoc = SourceLocation());
+   /// Trigger code completion for a position inside a __builtin_offsetof
+   /// member designator (after the type's `,`, or after a `.`).
+   void CodeCompleteOffsetOfDesignator(QualType BaseType, const Designation &D);
+@@ -238,6 +241,326 @@ public:
+   GatherGlobalCodeCompletions(CodeCompletionAllocator &Allocator,
+                               CodeCompletionTUInfo &CCTUInfo,
+                               SmallVectorImpl<CodeCompletionResult> &Results);
++
++  /// The hook of the code-completion consumer, or null if there is none.
++  CodeCompletionHook *getHook() const;
++};
++
++/// A hook into Sema's code completion, for a consumer that produces the
++/// results itself.
++///
++/// The parser finds where in the grammar the code-completion point is and
++/// calls the entry point of SemaCodeCompletion for it with what it parsed
++/// before the point. A CodeCompletionHook has a member function for each
++/// entry point, of the same name, taking the Sema and then the parameters of
++/// the entry point; an entry point that returns the type expected of an
++/// argument also takes where to store it. The entry point calls the hook of
++/// the consumer (CodeCompleteConsumer::getHook) first. If it returns true,
++/// the hook has produced the results, and handed them to the consumer as
++/// Sema would, and Sema does nothing more. If it returns false, Sema
++/// completes as it does without a hook. Every member function returns false
++/// unless overridden.
++///
++/// Where Sema completes one entry point through another (an initializer as
++/// an expression, for instance), the hook sees both.
++class CodeCompletionHook {
++public:
++  using ParserCompletionContext = SemaCodeCompletion::ParserCompletionContext;
++  using AttributeCompletion = SemaCodeCompletion::AttributeCompletion;
++  using TemplateTy = SemaCodeCompletion::TemplateTy;
++  using DeclGroupPtrTy = SemaCodeCompletion::DeclGroupPtrTy;
++
++  virtual ~CodeCompletionHook();
++
++  /// The type expected of argument \p CurrentArg of a call, a braced
++  /// initializer or a template argument list, where \p Candidates are the
++  /// overloads that the arguments before it leave. Sema asks wherever it
++  /// needs that type, which can be before the code-completion point is
++  /// reached: for the preferred type of an argument that the point is in,
++  /// such as the braced initializer of `f({.x = 1, .^})`. Returns true with
++  /// \p Expected set to give the type; false leaves it to Sema, which takes
++  /// the type of that parameter if every candidate has the same, and none
++  /// otherwise.
++  virtual bool ExpectedArgumentType(
++      Sema &SemaRef, unsigned CurrentArg,
++      ArrayRef<CodeCompleteConsumer::OverloadCandidate> Candidates,
++      SourceLocation OpenParLoc, bool Braced, QualType &Expected) {
++    return false;
++  }
++
++  // The entry points of SemaCodeCompletion, in the order it declares them.
++  virtual bool CodeCompleteModuleImport(Sema &SemaRef, SourceLocation ImportLoc,
++                                        ModuleIdPath Path) {
++    return false;
++  }
++  virtual bool
++  CodeCompleteOrdinaryName(Sema &SemaRef, Scope *S,
++                           ParserCompletionContext CompletionContext) {
++    return false;
++  }
++  virtual bool CodeCompleteDeclSpec(Sema &SemaRef, Scope *S, DeclSpec &DS,
++                                    bool AllowNonIdentifiers,
++                                    bool AllowNestedNameSpecifiers) {
++    return false;
++  }
++  virtual bool CodeCompleteExpression(Sema &SemaRef, Scope *S,
++                                      QualType PreferredType,
++                                      bool IsParenthesized,
++                                      bool IsAddressOfOperand) {
++    return false;
++  }
++  virtual bool CodeCompleteMemberReferenceExpr(Sema &SemaRef, Scope *S,
++                                               Expr *Base, Expr *OtherOpBase,
++                                               SourceLocation OpLoc,
++                                               bool IsArrow,
++                                               bool IsBaseExprStatement,
++                                               QualType PreferredType) {
++    return false;
++  }
++  virtual bool CodeCompletePostfixExpression(Sema &SemaRef, Scope *S,
++                                             ExprResult LHS,
++                                             QualType PreferredType) {
++    return false;
++  }
++  virtual bool CodeCompleteTag(Sema &SemaRef, Scope *S, unsigned TagSpec) {
++    return false;
++  }
++  virtual bool CodeCompleteTypeQualifiers(Sema &SemaRef, DeclSpec &DS) {
++    return false;
++  }
++  virtual bool CodeCompleteFunctionQualifiers(Sema &SemaRef, DeclSpec &DS,
++                                              Declarator &D,
++                                              const VirtSpecifiers *VS) {
++    return false;
++  }
++  virtual bool CodeCompleteBracketDeclarator(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteCase(Sema &SemaRef, Scope *S) { return false; }
++  virtual bool CodeCompleteAttribute(Sema &SemaRef,
++                                     AttributeCommonInfo::Syntax Syntax,
++                                     AttributeCompletion Completion,
++                                     const IdentifierInfo *Scope) {
++    return false;
++  }
++  virtual bool ProduceCallSignatureHelp(Sema &SemaRef, Expr *Fn,
++                                        ArrayRef<Expr *> Args,
++                                        SourceLocation OpenParLoc,
++                                        QualType &Expected) {
++    return false;
++  }
++  virtual bool ProduceConstructorSignatureHelp(
++      Sema &SemaRef, QualType Type, SourceLocation Loc, ArrayRef<Expr *> Args,
++      SourceLocation OpenParLoc, bool Braced, QualType &Expected) {
++    return false;
++  }
++  virtual bool ProduceCtorInitMemberSignatureHelp(
++      Sema &SemaRef, Decl *ConstructorDecl, CXXScopeSpec SS,
++      ParsedType TemplateTypeTy, ArrayRef<Expr *> ArgExprs, IdentifierInfo *II,
++      SourceLocation OpenParLoc, bool Braced, QualType &Expected) {
++    return false;
++  }
++  virtual bool
++  ProduceTemplateArgumentSignatureHelp(Sema &SemaRef, TemplateTy ParsedTemplate,
++                                       ArrayRef<ParsedTemplateArgument> Args,
++                                       SourceLocation LAngleLoc,
++                                       QualType &Expected) {
++    return false;
++  }
++  virtual bool CodeCompleteInitializer(Sema &SemaRef, Scope *S, Decl *D) {
++    return false;
++  }
++  virtual bool CodeCompleteDesignator(Sema &SemaRef, QualType BaseType,
++                                      llvm::ArrayRef<Expr *> InitExprs,
++                                      const Designation &D,
++                                      SourceLocation LBraceLoc) {
++    return false;
++  }
++  virtual bool CodeCompleteOffsetOfDesignator(Sema &SemaRef, QualType BaseType,
++                                              const Designation &D) {
++    return false;
++  }
++  virtual bool CodeCompleteKeywordAfterIf(Sema &SemaRef, bool AfterExclaim) {
++    return false;
++  }
++  virtual bool CodeCompleteAfterIf(Sema &SemaRef, Scope *S, bool IsBracedThen) {
++    return false;
++  }
++  virtual bool
++  CodeCompleteQualifiedId(Sema &SemaRef, Scope *S, CXXScopeSpec &SS,
++                          bool EnteringContext, bool IsUsingDeclaration,
++                          bool IsAddressOfOperand, bool IsInDeclarationContext,
++                          QualType BaseType, QualType PreferredType) {
++    return false;
++  }
++  virtual bool CodeCompleteUsing(Sema &SemaRef, Scope *S) { return false; }
++  virtual bool CodeCompleteUsingDirective(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteNamespaceDecl(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteNamespaceAliasDecl(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteOperatorName(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteConstructorInitializer(
++      Sema &SemaRef, Decl *Constructor,
++      ArrayRef<CXXCtorInitializer *> Initializers) {
++    return false;
++  }
++  virtual bool CodeCompleteLambdaIntroducer(Sema &SemaRef, Scope *S,
++                                            LambdaIntroducer &Intro,
++                                            bool AfterAmpersand) {
++    return false;
++  }
++  virtual bool CodeCompleteAfterFunctionEquals(Sema &SemaRef, Declarator &D) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCAtDirective(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCAtVisibility(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCAtStatement(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCAtExpression(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCPropertyFlags(Sema &SemaRef, Scope *S,
++                                             ObjCDeclSpec &ODS) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCPropertyGetter(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCPropertySetter(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCPassingType(Sema &SemaRef, Scope *S,
++                                           ObjCDeclSpec &DS, bool IsParameter) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCMessageReceiver(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool
++  CodeCompleteObjCSuperMessage(Sema &SemaRef, Scope *S, SourceLocation SuperLoc,
++                               ArrayRef<const IdentifierInfo *> SelIdents,
++                               bool AtArgumentExpression) {
++    return false;
++  }
++  virtual bool
++  CodeCompleteObjCClassMessage(Sema &SemaRef, Scope *S, ParsedType Receiver,
++                               ArrayRef<const IdentifierInfo *> SelIdents,
++                               bool AtArgumentExpression, bool IsSuper) {
++    return false;
++  }
++  virtual bool
++  CodeCompleteObjCInstanceMessage(Sema &SemaRef, Scope *S, Expr *Receiver,
++                                  ArrayRef<const IdentifierInfo *> SelIdents,
++                                  bool AtArgumentExpression,
++                                  ObjCInterfaceDecl *Super) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCForCollection(Sema &SemaRef, Scope *S,
++                                             DeclGroupPtrTy IterationVar) {
++    return false;
++  }
++  virtual bool
++  CodeCompleteObjCSelector(Sema &SemaRef, Scope *S,
++                           ArrayRef<const IdentifierInfo *> SelIdents) {
++    return false;
++  }
++  virtual bool
++  CodeCompleteObjCProtocolReferences(Sema &SemaRef,
++                                     ArrayRef<IdentifierLoc> Protocols) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCProtocolDecl(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCInterfaceDecl(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCClassForwardDecl(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCSuperclass(Sema &SemaRef, Scope *S,
++                                          IdentifierInfo *ClassName,
++                                          SourceLocation ClassNameLoc) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCImplementationDecl(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCInterfaceCategory(Sema &SemaRef, Scope *S,
++                                                 IdentifierInfo *ClassName,
++                                                 SourceLocation ClassNameLoc) {
++    return false;
++  }
++  virtual bool
++  CodeCompleteObjCImplementationCategory(Sema &SemaRef, Scope *S,
++                                         IdentifierInfo *ClassName,
++                                         SourceLocation ClassNameLoc) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCPropertyDefinition(Sema &SemaRef, Scope *S) {
++    return false;
++  }
++  virtual bool
++  CodeCompleteObjCPropertySynthesizeIvar(Sema &SemaRef, Scope *S,
++                                         IdentifierInfo *PropertyName) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCMethodDecl(Sema &SemaRef, Scope *S,
++                                          std::optional<bool> IsInstanceMethod,
++                                          ParsedType ReturnType) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCMethodDeclSelector(
++      Sema &SemaRef, Scope *S, bool IsInstanceMethod, bool AtParameterName,
++      ParsedType ReturnType, ArrayRef<const IdentifierInfo *> SelIdents) {
++    return false;
++  }
++  virtual bool CodeCompleteObjCClassPropertyRefExpr(
++      Sema &SemaRef, Scope *S, const IdentifierInfo &ClassName,
++      SourceLocation ClassNameLoc, bool IsBaseExprStatement) {
++    return false;
++  }
++  virtual bool CodeCompletePreprocessorDirective(Sema &SemaRef,
++                                                 bool InConditional) {
++    return false;
++  }
++  virtual bool CodeCompleteInPreprocessorConditionalExclusion(Sema &SemaRef,
++                                                              Scope *S) {
++    return false;
++  }
++  virtual bool CodeCompletePreprocessorMacroName(Sema &SemaRef,
++                                                 bool IsDefinition) {
++    return false;
++  }
++  virtual bool CodeCompletePreprocessorExpression(Sema &SemaRef) {
++    return false;
++  }
++  virtual bool CodeCompletePreprocessorMacroArgument(Sema &SemaRef, Scope *S,
++                                                     IdentifierInfo *Macro,
++                                                     MacroInfo *MacroInfo,
++                                                     unsigned Argument) {
++    return false;
++  }
++  virtual bool CodeCompleteIncludedFile(Sema &SemaRef, llvm::StringRef Dir,
++                                        bool IsAngled) {
++    return false;
++  }
++  virtual bool CodeCompleteNaturalLanguage(Sema &SemaRef) { return false; }
++  virtual bool CodeCompleteAvailabilityPlatformName(Sema &SemaRef) {
++    return false;
++  }
+ };
+ 
+ } // namespace clang
+diff --git a/clang/lib/Parse/ParseInit.cpp b/clang/lib/Parse/ParseInit.cpp
+index 40d78b5d3d2a..b41706a912e3 100644
+--- a/clang/lib/Parse/ParseInit.cpp
++++ b/clang/lib/Parse/ParseInit.cpp
+@@ -159,7 +159,8 @@ ExprResult Parser::ParseInitializerWithPotentialDesignator(
+         cutOffParsing();
+         Actions.CodeCompletion().CodeCompleteDesignator(
+             DesignatorCompletion.PreferredBaseType,
+-            DesignatorCompletion.InitExprs, Desig);
++            DesignatorCompletion.InitExprs, Desig,
++            DesignatorCompletion.LBraceLoc);
+         return ExprError();
+       }
+       if (Tok.isNot(tok::identifier)) {
+@@ -436,7 +437,8 @@ ExprResult Parser::ParseBraceInitializer() {
+ 
+   bool InitExprsOk = true;
+   QualType LikelyType = PreferredType.get(T.getOpenLocation());
+-  DesignatorCompletionInfo DesignatorCompletion{InitExprs, LikelyType};
++  DesignatorCompletionInfo DesignatorCompletion{InitExprs, LikelyType,
++                                                LBraceLoc};
+   bool CalledSignatureHelp = false;
+   auto RunSignatureHelp = [&] {
+     QualType PreferredType;
+@@ -567,6 +569,7 @@ bool Parser::ParseMicrosoftIfExistsBraceInitializer(ExprVector &InitExprs,
+   DesignatorCompletionInfo DesignatorCompletion{
+       InitExprs,
+       PreferredType.get(Braces.getOpenLocation()),
++      Braces.getOpenLocation(),
+   };
+   while (!isEofOrEom()) {
+     trailingComma = false;
+diff --git a/clang/lib/Sema/SemaCodeComplete.cpp b/clang/lib/Sema/SemaCodeComplete.cpp
+index 7156b7e0ff17..dcb9939c7e99 100644
+--- a/clang/lib/Sema/SemaCodeComplete.cpp
++++ b/clang/lib/Sema/SemaCodeComplete.cpp
+@@ -4725,6 +4725,9 @@ static void MaybeAddOverrideCalls(Sema &S, DeclContext *InContext,
+ 
+ void SemaCodeCompletion::CodeCompleteModuleImport(SourceLocation ImportLoc,
+                                                   ModuleIdPath Path) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteModuleImport(SemaRef, ImportLoc, Path))
++    return;
+   typedef CodeCompletionResult Result;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+@@ -4771,6 +4774,9 @@ void SemaCodeCompletion::CodeCompleteModuleImport(SourceLocation ImportLoc,
+ 
+ void SemaCodeCompletion::CodeCompleteOrdinaryName(
+     Scope *S, SemaCodeCompletion::ParserCompletionContext CompletionContext) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteOrdinaryName(SemaRef, S, CompletionContext))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         mapCodeCompletionContext(SemaRef, CompletionContext));
+@@ -4875,6 +4881,10 @@ AddClassMessageCompletions(Sema &SemaRef, Scope *S, ParsedType Receiver,
+ void SemaCodeCompletion::CodeCompleteDeclSpec(Scope *S, DeclSpec &DS,
+                                               bool AllowNonIdentifiers,
+                                               bool AllowNestedNameSpecifiers) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteDeclSpec(SemaRef, S, DS, AllowNonIdentifiers,
++                                   AllowNestedNameSpecifiers))
++    return;
+   typedef CodeCompletionResult Result;
+   ResultBuilder Results(
+       SemaRef, CodeCompleter->getAllocator(),
+@@ -4961,6 +4971,9 @@ static const char *noUnderscoreAttrScope(llvm::StringRef Scope) {
+ void SemaCodeCompletion::CodeCompleteAttribute(
+     AttributeCommonInfo::Syntax Syntax, AttributeCompletion Completion,
+     const IdentifierInfo *InScope) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteAttribute(SemaRef, Syntax, Completion, InScope))
++    return;
+   if (Completion == AttributeCompletion::None)
+     return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+@@ -5283,6 +5296,10 @@ void SemaCodeCompletion::CodeCompleteExpression(Scope *S,
+                                                 QualType PreferredType,
+                                                 bool IsParenthesized,
+                                                 bool IsAddressOfOperand) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteExpression(SemaRef, S, PreferredType, IsParenthesized,
++                                     IsAddressOfOperand))
++    return;
+   return CodeCompleteExpression(
+       S, CodeCompleteExpressionData(PreferredType, IsParenthesized),
+       IsAddressOfOperand);
+@@ -5290,6 +5307,9 @@ void SemaCodeCompletion::CodeCompleteExpression(Scope *S,
+ 
+ void SemaCodeCompletion::CodeCompletePostfixExpression(Scope *S, ExprResult E,
+                                                        QualType PreferredType) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompletePostfixExpression(SemaRef, S, E, PreferredType))
++    return;
+   if (E.isInvalid())
+     CodeCompleteExpression(S, PreferredType);
+   else if (getLangOpts().ObjC)
+@@ -5994,6 +6014,11 @@ Expr *unwrapParenList(Expr *Base) {
+ void SemaCodeCompletion::CodeCompleteMemberReferenceExpr(
+     Scope *S, Expr *Base, Expr *OtherOpBase, SourceLocation OpLoc, bool IsArrow,
+     bool IsBaseExprStatement, QualType PreferredType) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteMemberReferenceExpr(
++               SemaRef, S, Base, OtherOpBase, OpLoc, IsArrow,
++               IsBaseExprStatement, PreferredType))
++    return;
+   Base = unwrapParenList(Base);
+   OtherOpBase = unwrapParenList(OtherOpBase);
+   if (!Base || !CodeCompleter)
+@@ -6157,6 +6182,10 @@ void SemaCodeCompletion::CodeCompleteMemberReferenceExpr(
+ void SemaCodeCompletion::CodeCompleteObjCClassPropertyRefExpr(
+     Scope *S, const IdentifierInfo &ClassName, SourceLocation ClassNameLoc,
+     bool IsBaseExprStatement) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCClassPropertyRefExpr(
++               SemaRef, S, ClassName, ClassNameLoc, IsBaseExprStatement))
++    return;
+   const IdentifierInfo *ClassNamePtr = &ClassName;
+   ObjCInterfaceDecl *IFace =
+       SemaRef.ObjC().getObjCInterfaceDecl(ClassNamePtr, ClassNameLoc);
+@@ -6180,6 +6209,9 @@ void SemaCodeCompletion::CodeCompleteObjCClassPropertyRefExpr(
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteTag(Scope *S, unsigned TagSpec) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteTag(SemaRef, S, TagSpec))
++    return;
+   if (!CodeCompleter)
+     return;
+ 
+@@ -6246,6 +6278,9 @@ static void AddTypeQualifierResults(DeclSpec &DS, ResultBuilder &Results,
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteTypeQualifiers(DeclSpec &DS) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteTypeQualifiers(SemaRef, DS))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_TypeQualifiers);
+@@ -6259,6 +6294,9 @@ void SemaCodeCompletion::CodeCompleteTypeQualifiers(DeclSpec &DS) {
+ 
+ void SemaCodeCompletion::CodeCompleteFunctionQualifiers(
+     DeclSpec &DS, Declarator &D, const VirtSpecifiers *VS) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteFunctionQualifiers(SemaRef, DS, D, VS))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_TypeQualifiers);
+@@ -6281,10 +6319,15 @@ void SemaCodeCompletion::CodeCompleteFunctionQualifiers(
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteBracketDeclarator(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteBracketDeclarator(SemaRef, S))
++    return;
+   CodeCompleteExpression(S, QualType(getASTContext().getSizeType()));
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteCase(Scope *S) {
++  if (CodeCompletionHook *H = getHook(); H && H->CodeCompleteCase(SemaRef, S))
++    return;
+   if (SemaRef.getCurFunction()->SwitchStack.empty() || !CodeCompleter)
+     return;
+ 
+@@ -6436,12 +6479,25 @@ ProduceSignatureHelp(Sema &SemaRef, MutableArrayRef<ResultCandidate> Candidates,
+     SemaRef.CodeCompletion().CodeCompleter->ProcessOverloadCandidates(
+         SemaRef, CurrentArg, Candidates.data(), Candidates.size(), OpenParLoc,
+         Braced);
++  // The hook sees the candidates before getParamType merges them, also
++  // before the code-completion point is reached.
++  if (CodeCompletionHook *H = SemaRef.CodeCompletion().getHook()) {
++    QualType Expected;
++    if (H->ExpectedArgumentType(SemaRef, CurrentArg, Candidates, OpenParLoc,
++                                Braced, Expected))
++      return Expected;
++  }
+   return getParamType(SemaRef, Candidates, CurrentArg);
+ }
+ 
+ QualType
+ SemaCodeCompletion::ProduceCallSignatureHelp(Expr *Fn, ArrayRef<Expr *> Args,
+                                              SourceLocation OpenParLoc) {
++  if (CodeCompletionHook *H = getHook()) {
++    QualType Expected;
++    if (H->ProduceCallSignatureHelp(SemaRef, Fn, Args, OpenParLoc, Expected))
++      return Expected;
++  }
+   Fn = unwrapParenList(Fn);
+   if (!CodeCompleter || !Fn)
+     return QualType();
+@@ -6624,6 +6680,12 @@ getNextAggregateIndexAfterDesignatedInit(const ResultCandidate &Aggregate,
+ QualType SemaCodeCompletion::ProduceConstructorSignatureHelp(
+     QualType Type, SourceLocation Loc, ArrayRef<Expr *> Args,
+     SourceLocation OpenParLoc, bool Braced) {
++  if (CodeCompletionHook *H = getHook()) {
++    QualType Expected;
++    if (H->ProduceConstructorSignatureHelp(SemaRef, Type, Loc, Args, OpenParLoc,
++                                           Braced, Expected))
++      return Expected;
++  }
+   if (!CodeCompleter)
+     return QualType();
+   SmallVector<ResultCandidate, 8> Results;
+@@ -6703,6 +6765,13 @@ QualType SemaCodeCompletion::ProduceCtorInitMemberSignatureHelp(
+     Decl *ConstructorDecl, CXXScopeSpec SS, ParsedType TemplateTypeTy,
+     ArrayRef<Expr *> ArgExprs, IdentifierInfo *II, SourceLocation OpenParLoc,
+     bool Braced) {
++  if (CodeCompletionHook *H = getHook()) {
++    QualType Expected;
++    if (H->ProduceCtorInitMemberSignatureHelp(SemaRef, ConstructorDecl, SS,
++                                              TemplateTypeTy, ArgExprs, II,
++                                              OpenParLoc, Braced, Expected))
++      return Expected;
++  }
+   if (!CodeCompleter)
+     return QualType();
+ 
+@@ -6744,6 +6813,12 @@ static bool argMatchesTemplateParams(const ParsedTemplateArgument &Arg,
+ QualType SemaCodeCompletion::ProduceTemplateArgumentSignatureHelp(
+     TemplateTy ParsedTemplate, ArrayRef<ParsedTemplateArgument> Args,
+     SourceLocation LAngleLoc) {
++  if (CodeCompletionHook *H = getHook()) {
++    QualType Expected;
++    if (H->ProduceTemplateArgumentSignatureHelp(SemaRef, ParsedTemplate, Args,
++                                                LAngleLoc, Expected))
++      return Expected;
++  }
+   if (!CodeCompleter || !ParsedTemplate)
+     return QualType();
+ 
+@@ -6827,7 +6902,12 @@ static QualType getDesignatedType(
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteDesignator(
+-    QualType BaseType, llvm::ArrayRef<Expr *> InitExprs, const Designation &D) {
++    QualType BaseType, llvm::ArrayRef<Expr *> InitExprs, const Designation &D,
++    SourceLocation LBraceLoc) {
++  if (CodeCompletionHook *H = getHook();
++      H &&
++      H->CodeCompleteDesignator(SemaRef, BaseType, InitExprs, D, LBraceLoc))
++    return;
+   BaseType = getDesignatedType(SemaRef.Context, BaseType, D, Resolver,
+                                lookupDirectField);
+   if (BaseType.isNull())
+@@ -6864,6 +6944,9 @@ void SemaCodeCompletion::CodeCompleteDesignator(
+ 
+ void SemaCodeCompletion::CodeCompleteOffsetOfDesignator(QualType BaseType,
+                                                         const Designation &D) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteOffsetOfDesignator(SemaRef, BaseType, D))
++    return;
+   // offsetof allows inherited fields and follows normal qualified name lookup,
+   // not the direct-member iteration used by designated initializers.
+   auto LookupQualified = [&](RecordDecl *RD,
+@@ -6914,6 +6997,9 @@ void SemaCodeCompletion::CodeCompleteOffsetOfDesignator(QualType BaseType,
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteInitializer(Scope *S, Decl *D) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteInitializer(SemaRef, S, D))
++    return;
+   ValueDecl *VD = dyn_cast_or_null<ValueDecl>(D);
+   if (!VD) {
+     CodeCompleteOrdinaryName(S, PCC_Expression);
+@@ -6929,6 +7015,9 @@ void SemaCodeCompletion::CodeCompleteInitializer(Scope *S, Decl *D) {
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteKeywordAfterIf(bool AfterExclaim) const {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteKeywordAfterIf(SemaRef, AfterExclaim))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_Other);
+@@ -6975,6 +7064,9 @@ void SemaCodeCompletion::CodeCompleteKeywordAfterIf(bool AfterExclaim) const {
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteAfterIf(Scope *S, bool IsBracedThen) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteAfterIf(SemaRef, S, IsBracedThen))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         mapCodeCompletionContext(SemaRef, PCC_Statement));
+@@ -7043,6 +7135,12 @@ void SemaCodeCompletion::CodeCompleteQualifiedId(
+     Scope *S, CXXScopeSpec &SS, bool EnteringContext, bool IsUsingDeclaration,
+     bool IsAddressOfOperand, bool IsInDeclarationContext, QualType BaseType,
+     QualType PreferredType) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteQualifiedId(SemaRef, S, SS, EnteringContext,
++                                      IsUsingDeclaration, IsAddressOfOperand,
++                                      IsInDeclarationContext, BaseType,
++                                      PreferredType))
++    return;
+   if (SS.isEmpty() || !CodeCompleter)
+     return;
+ 
+@@ -7143,6 +7241,8 @@ void SemaCodeCompletion::CodeCompleteQualifiedId(
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteUsing(Scope *S) {
++  if (CodeCompletionHook *H = getHook(); H && H->CodeCompleteUsing(SemaRef, S))
++    return;
+   if (!CodeCompleter)
+     return;
+ 
+@@ -7174,6 +7274,9 @@ void SemaCodeCompletion::CodeCompleteUsing(Scope *S) {
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteUsingDirective(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteUsingDirective(SemaRef, S))
++    return;
+   if (!CodeCompleter)
+     return;
+ 
+@@ -7195,6 +7298,9 @@ void SemaCodeCompletion::CodeCompleteUsingDirective(Scope *S) {
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteNamespaceDecl(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteNamespaceDecl(SemaRef, S))
++    return;
+   if (!CodeCompleter)
+     return;
+ 
+@@ -7244,6 +7350,9 @@ void SemaCodeCompletion::CodeCompleteNamespaceDecl(Scope *S) {
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteNamespaceAliasDecl(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteNamespaceAliasDecl(SemaRef, S))
++    return;
+   if (!CodeCompleter)
+     return;
+ 
+@@ -7262,6 +7371,9 @@ void SemaCodeCompletion::CodeCompleteNamespaceAliasDecl(Scope *S) {
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteOperatorName(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteOperatorName(SemaRef, S))
++    return;
+   if (!CodeCompleter)
+     return;
+ 
+@@ -7297,6 +7409,10 @@ void SemaCodeCompletion::CodeCompleteOperatorName(Scope *S) {
+ 
+ void SemaCodeCompletion::CodeCompleteConstructorInitializer(
+     Decl *ConstructorD, ArrayRef<CXXCtorInitializer *> Initializers) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteConstructorInitializer(SemaRef, ConstructorD,
++                                                 Initializers))
++    return;
+   if (!ConstructorD)
+     return;
+ 
+@@ -7461,6 +7577,9 @@ static bool isNamespaceScope(Scope *S) {
+ void SemaCodeCompletion::CodeCompleteLambdaIntroducer(Scope *S,
+                                                       LambdaIntroducer &Intro,
+                                                       bool AfterAmpersand) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteLambdaIntroducer(SemaRef, S, Intro, AfterAmpersand))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_Other);
+@@ -7503,6 +7622,9 @@ void SemaCodeCompletion::CodeCompleteLambdaIntroducer(Scope *S,
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteAfterFunctionEquals(Declarator &D) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteAfterFunctionEquals(SemaRef, D))
++    return;
+   if (!getLangOpts().CPlusPlus11)
+     return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+@@ -7648,6 +7770,9 @@ static void AddObjCTopLevelResults(ResultBuilder &Results, bool NeedAt) {
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteObjCAtDirective(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCAtDirective(SemaRef, S))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_Other);
+@@ -7786,6 +7911,9 @@ static void AddObjCVisibilityResults(const LangOptions &LangOpts,
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteObjCAtVisibility(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCAtVisibility(SemaRef, S))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_Other);
+@@ -7798,6 +7926,9 @@ void SemaCodeCompletion::CodeCompleteObjCAtVisibility(Scope *S) {
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteObjCAtStatement(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCAtStatement(SemaRef, S))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_Other);
+@@ -7811,6 +7942,9 @@ void SemaCodeCompletion::CodeCompleteObjCAtStatement(Scope *S) {
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteObjCAtExpression(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCAtExpression(SemaRef, S))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_Other);
+@@ -7857,6 +7991,9 @@ static bool ObjCPropertyFlagConflicts(unsigned Attributes, unsigned NewFlag) {
+ 
+ void SemaCodeCompletion::CodeCompleteObjCPropertyFlags(Scope *S,
+                                                        ObjCDeclSpec &ODS) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCPropertyFlags(SemaRef, S, ODS))
++    return;
+   if (!CodeCompleter)
+     return;
+ 
+@@ -8088,6 +8225,9 @@ static void AddObjCMethods(ObjCContainerDecl *Container,
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteObjCPropertyGetter(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCPropertyGetter(SemaRef, S))
++    return;
+   // Try to find the interface where getters might live.
+   ObjCInterfaceDecl *Class =
+       dyn_cast_or_null<ObjCInterfaceDecl>(SemaRef.CurContext);
+@@ -8117,6 +8257,9 @@ void SemaCodeCompletion::CodeCompleteObjCPropertyGetter(Scope *S) {
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteObjCPropertySetter(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCPropertySetter(SemaRef, S))
++    return;
+   // Try to find the interface where setters might live.
+   ObjCInterfaceDecl *Class =
+       dyn_cast_or_null<ObjCInterfaceDecl>(SemaRef.CurContext);
+@@ -8148,6 +8291,9 @@ void SemaCodeCompletion::CodeCompleteObjCPropertySetter(Scope *S) {
+ 
+ void SemaCodeCompletion::CodeCompleteObjCPassingType(Scope *S, ObjCDeclSpec &DS,
+                                                      bool IsParameter) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCPassingType(SemaRef, S, DS, IsParameter))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_Type);
+@@ -8413,6 +8559,9 @@ AddSuperSendCompletion(Sema &S, bool NeedSuperKeyword,
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteObjCMessageReceiver(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCMessageReceiver(SemaRef, S))
++    return;
+   typedef CodeCompletionResult Result;
+   ResultBuilder Results(
+       SemaRef, CodeCompleter->getAllocator(),
+@@ -8453,6 +8602,10 @@ void SemaCodeCompletion::CodeCompleteObjCMessageReceiver(Scope *S) {
+ void SemaCodeCompletion::CodeCompleteObjCSuperMessage(
+     Scope *S, SourceLocation SuperLoc,
+     ArrayRef<const IdentifierInfo *> SelIdents, bool AtArgumentExpression) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCSuperMessage(SemaRef, S, SuperLoc, SelIdents,
++                                           AtArgumentExpression))
++    return;
+   ObjCInterfaceDecl *CDecl = nullptr;
+   if (ObjCMethodDecl *CurMethod = SemaRef.getCurMethodDecl()) {
+     // Figure out which interface we're in.
+@@ -8627,6 +8780,10 @@ AddClassMessageCompletions(Sema &SemaRef, Scope *S, ParsedType Receiver,
+ void SemaCodeCompletion::CodeCompleteObjCClassMessage(
+     Scope *S, ParsedType Receiver, ArrayRef<const IdentifierInfo *> SelIdents,
+     bool AtArgumentExpression, bool IsSuper) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCClassMessage(SemaRef, S, Receiver, SelIdents,
++                                           AtArgumentExpression, IsSuper))
++    return;
+ 
+   QualType T = SemaRef.GetTypeFromParser(Receiver);
+ 
+@@ -8662,6 +8819,10 @@ void SemaCodeCompletion::CodeCompleteObjCClassMessage(
+ void SemaCodeCompletion::CodeCompleteObjCInstanceMessage(
+     Scope *S, Expr *RecExpr, ArrayRef<const IdentifierInfo *> SelIdents,
+     bool AtArgumentExpression, ObjCInterfaceDecl *Super) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCInstanceMessage(SemaRef, S, RecExpr, SelIdents,
++                                              AtArgumentExpression, Super))
++    return;
+   typedef CodeCompletionResult Result;
+   ASTContext &Context = getASTContext();
+ 
+@@ -8826,6 +8987,9 @@ void SemaCodeCompletion::CodeCompleteObjCInstanceMessage(
+ 
+ void SemaCodeCompletion::CodeCompleteObjCForCollection(
+     Scope *S, DeclGroupPtrTy IterationVar) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCForCollection(SemaRef, S, IterationVar))
++    return;
+   CodeCompleteExpressionData Data;
+   Data.ObjCCollection = true;
+ 
+@@ -8842,6 +9006,9 @@ void SemaCodeCompletion::CodeCompleteObjCForCollection(
+ 
+ void SemaCodeCompletion::CodeCompleteObjCSelector(
+     Scope *S, ArrayRef<const IdentifierInfo *> SelIdents) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCSelector(SemaRef, S, SelIdents))
++    return;
+   // If we have an external source, load the entire class method
+   // pool from the AST file.
+   if (SemaRef.ExternalSource) {
+@@ -8919,6 +9086,9 @@ static void AddProtocolResults(DeclContext *Ctx, DeclContext *CurContext,
+ 
+ void SemaCodeCompletion::CodeCompleteObjCProtocolReferences(
+     ArrayRef<IdentifierLoc> Protocols) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCProtocolReferences(SemaRef, Protocols))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_ObjCProtocolName);
+@@ -8946,7 +9116,10 @@ void SemaCodeCompletion::CodeCompleteObjCProtocolReferences(
+                             Results.size());
+ }
+ 
+-void SemaCodeCompletion::CodeCompleteObjCProtocolDecl(Scope *) {
++void SemaCodeCompletion::CodeCompleteObjCProtocolDecl(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCProtocolDecl(SemaRef, S))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_ObjCProtocolName);
+@@ -8986,6 +9159,9 @@ static void AddInterfaceResults(DeclContext *Ctx, DeclContext *CurContext,
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteObjCInterfaceDecl(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCInterfaceDecl(SemaRef, S))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_ObjCInterfaceName);
+@@ -9005,6 +9181,9 @@ void SemaCodeCompletion::CodeCompleteObjCInterfaceDecl(Scope *S) {
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteObjCClassForwardDecl(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCClassForwardDecl(SemaRef, S))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_ObjCClassForwardDecl);
+@@ -9025,6 +9204,9 @@ void SemaCodeCompletion::CodeCompleteObjCClassForwardDecl(Scope *S) {
+ 
+ void SemaCodeCompletion::CodeCompleteObjCSuperclass(
+     Scope *S, IdentifierInfo *ClassName, SourceLocation ClassNameLoc) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCSuperclass(SemaRef, S, ClassName, ClassNameLoc))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_ObjCInterfaceName);
+@@ -9050,6 +9232,9 @@ void SemaCodeCompletion::CodeCompleteObjCSuperclass(
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteObjCImplementationDecl(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCImplementationDecl(SemaRef, S))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_ObjCImplementation);
+@@ -9070,6 +9255,10 @@ void SemaCodeCompletion::CodeCompleteObjCImplementationDecl(Scope *S) {
+ 
+ void SemaCodeCompletion::CodeCompleteObjCInterfaceCategory(
+     Scope *S, IdentifierInfo *ClassName, SourceLocation ClassNameLoc) {
++  if (CodeCompletionHook *H = getHook();
++      H &&
++      H->CodeCompleteObjCInterfaceCategory(SemaRef, S, ClassName, ClassNameLoc))
++    return;
+   typedef CodeCompletionResult Result;
+ 
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+@@ -9105,6 +9294,10 @@ void SemaCodeCompletion::CodeCompleteObjCInterfaceCategory(
+ 
+ void SemaCodeCompletion::CodeCompleteObjCImplementationCategory(
+     Scope *S, IdentifierInfo *ClassName, SourceLocation ClassNameLoc) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCImplementationCategory(SemaRef, S, ClassName,
++                                                     ClassNameLoc))
++    return;
+   typedef CodeCompletionResult Result;
+ 
+   // Find the corresponding interface. If we couldn't find the interface, the
+@@ -9146,6 +9339,9 @@ void SemaCodeCompletion::CodeCompleteObjCImplementationCategory(
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteObjCPropertyDefinition(Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCPropertyDefinition(SemaRef, S))
++    return;
+   CodeCompletionContext CCContext(CodeCompletionContext::CCC_Other);
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(), CCContext);
+@@ -9185,6 +9381,9 @@ void SemaCodeCompletion::CodeCompleteObjCPropertyDefinition(Scope *S) {
+ 
+ void SemaCodeCompletion::CodeCompleteObjCPropertySynthesizeIvar(
+     Scope *S, IdentifierInfo *PropertyName) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCPropertySynthesizeIvar(SemaRef, S, PropertyName))
++    return;
+   typedef CodeCompletionResult Result;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+@@ -10015,6 +10214,10 @@ static void AddObjCKeyValueCompletions(ObjCPropertyDecl *Property,
+ 
+ void SemaCodeCompletion::CodeCompleteObjCMethodDecl(
+     Scope *S, std::optional<bool> IsInstanceMethod, ParsedType ReturnTy) {
++  if (CodeCompletionHook *H = getHook();
++      H &&
++      H->CodeCompleteObjCMethodDecl(SemaRef, S, IsInstanceMethod, ReturnTy))
++    return;
+   ASTContext &Context = getASTContext();
+   // Determine the return type of the method we're declaring, if
+   // provided.
+@@ -10194,6 +10397,11 @@ void SemaCodeCompletion::CodeCompleteObjCMethodDecl(
+ void SemaCodeCompletion::CodeCompleteObjCMethodDeclSelector(
+     Scope *S, bool IsInstanceMethod, bool AtParameterName, ParsedType ReturnTy,
+     ArrayRef<const IdentifierInfo *> SelIdents) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteObjCMethodDeclSelector(SemaRef, S, IsInstanceMethod,
++                                                 AtParameterName, ReturnTy,
++                                                 SelIdents))
++    return;
+   // If we have an external source, load the entire class method
+   // pool from the AST file.
+   if (SemaRef.ExternalSource) {
+@@ -10281,6 +10489,9 @@ void SemaCodeCompletion::CodeCompleteObjCMethodDeclSelector(
+ }
+ 
+ void SemaCodeCompletion::CodeCompletePreprocessorDirective(bool InConditional) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompletePreprocessorDirective(SemaRef, InConditional))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_PreprocessorDirective);
+@@ -10471,12 +10682,18 @@ void SemaCodeCompletion::CodeCompletePreprocessorDirective(bool InConditional) {
+ 
+ void SemaCodeCompletion::CodeCompleteInPreprocessorConditionalExclusion(
+     Scope *S) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteInPreprocessorConditionalExclusion(SemaRef, S))
++    return;
+   CodeCompleteOrdinaryName(S, S->getFnParent()
+                                   ? SemaCodeCompletion::PCC_RecoveryInFunction
+                                   : SemaCodeCompletion::PCC_Namespace);
+ }
+ 
+ void SemaCodeCompletion::CodeCompletePreprocessorMacroName(bool IsDefinition) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompletePreprocessorMacroName(SemaRef, IsDefinition))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         IsDefinition ? CodeCompletionContext::CCC_MacroName
+@@ -10503,6 +10720,9 @@ void SemaCodeCompletion::CodeCompletePreprocessorMacroName(bool IsDefinition) {
+ }
+ 
+ void SemaCodeCompletion::CodeCompletePreprocessorExpression() {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompletePreprocessorExpression(SemaRef))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_PreprocessorExpression);
+@@ -10529,6 +10749,10 @@ void SemaCodeCompletion::CodeCompletePreprocessorExpression() {
+ 
+ void SemaCodeCompletion::CodeCompletePreprocessorMacroArgument(
+     Scope *S, IdentifierInfo *Macro, MacroInfo *MacroInfo, unsigned Argument) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompletePreprocessorMacroArgument(SemaRef, S, Macro,
++                                                    MacroInfo, Argument))
++    return;
+   // FIXME: In the future, we could provide "overload" results, much like we
+   // do for function calls.
+ 
+@@ -10541,6 +10765,9 @@ void SemaCodeCompletion::CodeCompletePreprocessorMacroArgument(
+ // list its files, and reassemble the appropriate #include.
+ void SemaCodeCompletion::CodeCompleteIncludedFile(llvm::StringRef Dir,
+                                                   bool Angled) {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteIncludedFile(SemaRef, Dir, Angled))
++    return;
+   // RelDir should use /, but unescaped \ is possible on windows!
+   // Our completions will normalize to / for simplicity, this case is rare.
+   std::string RelDir = llvm::sys::path::convert_to_slash(Dir);
+@@ -10684,12 +10911,18 @@ void SemaCodeCompletion::CodeCompleteIncludedFile(llvm::StringRef Dir,
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteNaturalLanguage() {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteNaturalLanguage(SemaRef))
++    return;
+   HandleCodeCompleteResults(&SemaRef, CodeCompleter,
+                             CodeCompletionContext::CCC_NaturalLanguage, nullptr,
+                             0);
+ }
+ 
+ void SemaCodeCompletion::CodeCompleteAvailabilityPlatformName() {
++  if (CodeCompletionHook *H = getHook();
++      H && H->CodeCompleteAvailabilityPlatformName(SemaRef))
++    return;
+   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                         CodeCompleter->getCodeCompletionTUInfo(),
+                         CodeCompletionContext::CCC_Other);
+@@ -10728,6 +10961,12 @@ void SemaCodeCompletion::GatherGlobalCodeCompletions(
+                  Builder.data() + Builder.size());
+ }
+ 
++CodeCompletionHook::~CodeCompletionHook() = default;
++
++CodeCompletionHook *SemaCodeCompletion::getHook() const {
++  return CodeCompleter ? CodeCompleter->getHook() : nullptr;
++}
++
+ SemaCodeCompletion::SemaCodeCompletion(Sema &S,
+                                        CodeCompleteConsumer *CompletionConsumer)
+     : SemaBase(S), CodeCompleter(CompletionConsumer),

@@ -8,6 +8,14 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
+- **libclang: a hook into code completion.** A code-completion consumer can
+  give Sema a `CodeCompletionHook` (`CodeCompleteConsumer::getHook()`), whose
+  member function for each of Sema's code-completion entry points runs first
+  and can produce the results in Sema's place. It also gets the overloads of
+  an argument before Sema merges their parameter types into the expected
+  type, which is none when they differ, and the `{` of a designated
+  initializer. clice completes through it. Patches: **0021** added.
+
 ## [23.1.6.1](https://github.com/clice-io/xclang/releases/tag/23.1.6.1) — 2026-11-29
 
 Built by 23.1.5.3.
