@@ -136,11 +136,11 @@ packaging's files may differ (config files, lib/cmake/xclang, bin/xclang,
 share/licenses); a program, library or header that differs fails it, and
 the release with it.
 
-A full run made before on an exp branch (an LLVM upgrade's validation run)
-stands for the build when what differs from its commit to M is all a
-repack's: the run on release/<version> is then the repack's command with
-reuse-run and profile-run that run, no repack-of, and its own `rebuild`
-was that run's.
+A full rebuild is this full run on release/<version>, from M, training
+and `rebuild` included, also after an LLVM upgrade: the upgrade's
+validation run (the llvm-upgrade skill's, on an exp branch) validates the
+upgrade, for preflight, and never stands for the release's build, even
+when M's tree is its commit's.
 
 Watch it: `gh run watch <id> -R clice-io/xclang --exit-status`, or poll
 `gh run view <id> -R clice-io/xclang --json status,conclusion`. For a run

@@ -54,9 +54,9 @@ description: Move xclang to a new LLVM release (e.g. 23.1.2 → 23.1.3 or 24.1.0
    the second build's `test` shows differing listed (an issue each). The
    pull request merges only then, with the branch's commit unchanged since
    the run but for what a repack takes (docs, tests, workflows): the
-   release preflight (release skill, step 0) looks for this run, and the
-   release may reuse it (`reuse-run`, `profile-run`) instead of building
-   again.
+   release preflight (release skill, step 0) looks for this run. The
+   release is built again in full from main, training included (release
+   skill, step 3): the run validates the upgrade, it is not the release.
 6. **Docs**: docs/en/reference/patches.md and docs/zh's if the patches
    changed; CHANGELOG Unreleased: "LLVM <version>", patches dropped
    because upstream took them.
