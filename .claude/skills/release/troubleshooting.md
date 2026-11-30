@@ -35,7 +35,7 @@ once the run has finished. Lines that say it:
 | `HTTP 502: Server Error (https://api.github.com/...)`, `HTTP 500`, `HTTP 504` | gh: GitHub's API or release downloads |
 | `error: https://github.com/clice-io/xclang/releases/download/...: HTTP 502` | tests/lib/archives.ts |
 | `WARNING: Download from https://github.com/.../rules_java-9.1.0.tar.gz failed: class java.io.IOException GET returned 500 Internal Server Error` (rules_swift, bazel-skylib, an xclang asset alike) | Bazel's downloader, from GitHub |
-| `##[error]Unable to download artifact(s): Connect Timeout Error`, `Failed to CreateArtifact: Unable to make request: ENOTFOUND` | actions/download-artifact, upload-artifact |
+| `##[error]Unable to download artifact(s): Connect Timeout Error` (or `: Server Error`), `Failed to CreateArtifact: Unable to make request: ENOTFOUND` | actions/download-artifact, upload-artifact |
 | `curl: (28) Failed to connect to github.com port 443 after 75004 ms` | a docs command of examples.yml (run as written, no retry) |
 | `HTTP status server error (503 Service Unavailable) for url (https://conda.clice.io/<subdir>/repodata_shards.msgpack.zst)` | pixi: conda.clice.io is GitHub Pages, which serves no shard index; a 503 on that probe fails the solve. Run again; the cause is clice-io/conda's (told to the lead 11-12) |
 | `[TypeError: fetch failed]`, `ConnectTimeoutError ... api.github.com:443` | a script's fetch |
