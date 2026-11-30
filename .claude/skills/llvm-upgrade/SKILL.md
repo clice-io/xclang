@@ -17,7 +17,9 @@ description: Move xclang to a new LLVM release (e.g. 23.1.2 → 23.1.3 or 24.1.0
    (its README's `Upstream:` link, and the new release's source). Drop
    those it took (see the llvm-patch skill); regenerate the others against
    the new source (`patch -p1 -F0 --dry-run`), keeping their numbers, and
-   update each README's `Checked:`.
+   update each README's `Checked:`. 0021's `hook.ts` checks it against the
+   new `SemaCodeCompletion` and writes what an upgrade changed there (its
+   README), even when it applies.
 3. **Version-specific code**: `grep -rn "23\b\|23\.1" --include=*.ts
    --include=*.bzl --include=*.cmake --include=*.yml .` and read each hit:
    - tests/libclang/libclang.ts expects `clang version <major>`;

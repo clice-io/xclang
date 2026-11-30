@@ -44,11 +44,15 @@ const tidy = spawnSync(path.join(tree, "bin", `clang++${exe}`),
   { input: "#include \"clang-tidy/ClangTidyForceLinker.h\"\n#include \"clang-tidy/ClangTidyModule.h\"\n", encoding: "utf8" });
 if (tidy.status !== 0) common.fail(`clang-tidy's headers do not compile:\n${tidy.stderr}`);
 
+/// Code completion through a CodeCompletionHook (patches/0021), from
+/// 23.1.6.2.
+const hook = since("23.1.6.2");
 common.run("cmake", [
   "-G", "Ninja", "-S", path.join(common.ROOT, "tests", "libclang"), "-B", build,
   "-DCMAKE_BUILD_TYPE=Release",
   `-DCMAKE_CXX_COMPILER=${path.join(tree, "bin", `clang++${exe}`)}`,
   `-DCMAKE_PREFIX_PATH=${libclang}`,
+  `-DXCLANG_COMPLETION_HOOK=${hook ? "ON" : "OFF"}`,
 ]);
 common.run("cmake", ["--build", build]);
 const result = spawnSync(path.join(build, `consumer${exe}`), [], { encoding: "utf8" });
@@ -56,6 +60,26 @@ process.stdout.write(result.stdout ?? "");
 process.stderr.write(result.stderr ?? "");
 if (result.status !== 0 || !/clang version 23/.test(result.stdout) || !result.stdout.includes("tokens 9 zlib 1 zstd 1")) {
   common.fail("the libclang consumer did not run as expected");
+}
+
+/// A hook that produces the results of a member access replaces Sema's;
+/// one that leaves an ordinary name to Sema has Sema's; the type it gives a
+/// braced argument from the overloads, which Sema leaves without one as
+/// they disagree, is asked for before the code-completion point, and
+/// designator completion has the brace's location and that type's fields.
+if (hook) {
+  const completion = spawnSync(path.join(build, `completion${exe}`), [], { encoding: "utf8" });
+  process.stdout.write(completion.stdout ?? "");
+  process.stderr.write(completion.stderr ?? "");
+  const want = [
+    "member: hooked",
+    "ordinary: hook 1 local_value 1",
+    "designator: candidates 2 before the point 1 expected A base A lbrace 1 y 1",
+  ];
+  const lines = (completion.stdout ?? "").split(/\r?\n/);
+  if (completion.status !== 0 || want.some((line) => !lines.includes(line))) {
+    common.fail(`code completion through the hook did not give:\n${want.join("\n")}`);
+  }
 }
 
 /// Every target's MC layer registers, and is found by triple.

@@ -21,6 +21,7 @@ xclang 基于 LLVM 官方发布源码包 `llvm-project-<version>.src.tar.xz` 构
 | [`0018-stdlib-system-config`](https://github.com/clice-io/xclang/blob/main/patches/0018-stdlib-system-config/README.md) | 当 `-stdlib=` 指定 libc++ 以外的标准库（`platform`、`libstdc++`；clang-cl 中为 `/clang:-stdlib=platform`）时，自动切换到目标平台的 `<triple>-system.cfg`：在所有目标平台上改用平台的 C++ 标准库及其 sysroot（[系统的 C++ 标准库](../guide/cross-compiling.md#the-platform-s-c-library)）；对 musl 目标平台，也能找到 Alpine 的 libstdc++（其 GCC triple 为 `<arch>-alpine-linux-musl`） |
 | [`0019-msvc-exception-copy-ctor-ast`](https://github.com/clice-io/xclang/blob/main/patches/0019-msvc-exception-copy-ctor-ast/README.md) | MSVC 目标平台上，C++20 模块或 PCH 中抛出的类型，在 import 它的文件生成的 catchable type 里保留拷贝构造函数：`std::exception_ptr` 调用它复制异常对象，而不是逐字节复制（[xclang#27](https://github.com/clice-io/xclang/issues/27)） |
 | [`0020-modules-alias-template-ctad`](https://github.com/clice-io/xclang/blob/main/patches/0020-modules-alias-template-ctad/README.md) | C++20 模块导出的别名模板，在同样包含了类模板头文件的导入方中也能推导类模板实参：不再因同一个推导指引出现两次而报推导有歧义（llvm/llvm-project#245967） |
+| [`0021-completion-hook`](https://github.com/clice-io/xclang/blob/main/patches/0021-completion-hook/README.md) | `CodeCompletionHook`：代码补全 consumer 的钩子先于 Sema 进入每个补全入口，可以自己给出补全结果；它还能在 Sema 合并参数类型之前拿到实参的各个候选重载，以及指定初始化器的 `{`。clice 通过它实现补全（[clice#1175](https://github.com/clice-io/clice/issues/1175)） |
 
 ## 补丁应用方式
 
