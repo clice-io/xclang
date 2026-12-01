@@ -133,9 +133,15 @@ export const SOURCES = {
   },
   /// The musl targets' C library, with the patches of toolchain/musl, and
   /// the kernel whose UAPI headers go next to it (toolchain/sysroot.ts).
+  /// musl.libc.org is often slow and sometimes down for hours: OpenWrt's and
+  /// Buildroot's source mirrors keep its releases, the same file.
   "musl": {
     url: `https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz`,
     sha256: "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a",
+    mirrors: [
+      `https://sources.openwrt.org/musl-${MUSL_VERSION}.tar.gz`,
+      `https://sources.buildroot.net/musl/musl-${MUSL_VERSION}.tar.gz`,
+    ],
   },
   "linux": {
     url: `https://cdn.kernel.org/pub/linux/kernel/v${LINUX_VERSION.split(".")[0]}.x/linux-${LINUX_VERSION}.tar.xz`,
@@ -275,26 +281,44 @@ export function capture(cmd: string, args: string[], options: SpawnSyncOptions =
   return result.stdout.toString();
 }
 
-/// Download a pinned source once into work/downloads, checking its digest.
+/// Download a pinned source once into work/downloads, checking its digest;
+/// from its mirrors, in order, when its own server fails it.
 export async function fetchSource(name: Source): Promise<string> {
-  const { url, sha256 } = SOURCES[name];
+  const { url, sha256, mirrors = [] }: { url: string; sha256: string; mirrors?: readonly string[] } = SOURCES[name];
   const dest = path.join(WORK, "downloads", url.slice(url.lastIndexOf("/") + 1));
   if (fs.existsSync(dest) && (await sha256Of(dest)) === sha256) return dest;
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   const partial = `${dest}.part`;
-  let actual = "";
-  /// A source's server (musl.libc.org, say) does not always answer a CI
-  /// runner at the first try: three tries, a network error or an HTTP 5xx
-  /// starting the download again.
+  const errors: string[] = [];
+  for (const from of [url, ...mirrors]) {
+    try {
+      const actual = await download(from, partial);
+      if (actual === sha256) {
+        fs.renameSync(partial, dest);
+        return dest;
+      }
+      errors.push(`${from}: sha256 ${actual}, expected ${sha256}`);
+    } catch (error) {
+      errors.push(`${from}: ${error instanceof Error ? error.message : error}`);
+    }
+    fs.rmSync(partial, { force: true });
+    console.error(errors[errors.length - 1]);
+  }
+  fail(errors.join("\n"));
+}
+
+/// One URL into `file`; its sha256. A server (musl.libc.org, say) does not
+/// always answer a CI runner at the first try: three tries, a network error
+/// or an HTTP 5xx starting the download again.
+async function download(url: string, file: string): Promise<string> {
   for (let attempt = 1; ; attempt++) {
     console.error(`downloading ${url}${attempt > 1 ? ` (try ${attempt})` : ""}`);
+    let status = 0;
     try {
       const hash = createHash("sha256");
       const response = await fetch(url);
-      if (!response.ok || !response.body) {
-        if (response.status < 500 || attempt === 3) fail(`${url}: HTTP ${response.status}`);
-        throw new Error(`HTTP ${response.status}`);
-      }
+      status = response.status;
+      if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
       await pipeline(
         Readable.fromWeb(response.body as WebReadableStream),
         new Transform({
@@ -303,22 +327,16 @@ export async function fetchSource(name: Source): Promise<string> {
             done(null, chunk);
           },
         }),
-        fs.createWriteStream(partial),
+        fs.createWriteStream(file),
       );
-      actual = hash.digest("hex");
-      break;
+      return hash.digest("hex");
     } catch (error) {
-      if (attempt === 3) throw error;
+      /// An HTTP 4xx is the server's answer: no try again.
+      if (attempt === 3 || (status >= 400 && status < 500)) throw error;
       console.error(`${url}: ${error instanceof Error ? error.message : error}`);
       await new Promise((resolve) => setTimeout(resolve, 15_000 * attempt));
     }
   }
-  if (actual !== sha256) {
-    fs.rmSync(partial);
-    fail(`${url}: sha256 ${actual}, expected ${sha256}`);
-  }
-  fs.renameSync(partial, dest);
-  return dest;
 }
 
 async function sha256Of(file: string): Promise<string> {
