@@ -39,6 +39,7 @@ once the run has finished. Lines that say it:
 | `curl: (28) Failed to connect to github.com port 443 after 75004 ms` | a docs command of examples.yml (run as written, no retry) |
 | `HTTP status server error (503 Service Unavailable) for url (https://conda.clice.io/<subdir>/repodata_shards.msgpack.zst)` | pixi: conda.clice.io is GitHub Pages, which serves no shard index; a 503 on that probe fails the solve. Run again; the cause is clice-io/conda's (told to the lead 11-12) |
 | `[TypeError: fetch failed]`, `ConnectTimeoutError ... api.github.com:443` | a script's fetch |
+| `xclang: downloading https://github.com/clice-io/xclang/releases/download/<v>/SHA256SUMS failed: 22;"HTTP response code said error"` | packages/cmake/xclang.cmake, in test-cmake |
 
 Not transient, though they look it:
 
@@ -47,6 +48,11 @@ Not transient, though they look it:
   "Vendor SDKs".
 - `HTTP 404` for `.../releases/download/<version>/...` of a release still a
   draft: see "The release pull request".
+- A source's server down for hours (musl.libc.org's HTTPS on 2026-12-01):
+  `downloading <url> (try 3)`, then `fetch failed` for every URL of it.
+  `mirrors` in toolchain/common.ts's SOURCES are tried after the server, and
+  the digest says they gave the same file: add one that keeps the version
+  (a build system's source mirror: OpenWrt's, Buildroot's).
 
 ## Preflight
 
