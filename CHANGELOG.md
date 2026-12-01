@@ -19,6 +19,14 @@ Built by 23.1.6.1.
   an argument before Sema merges their parameter types into the expected
   type, which is none when they differ, and the `{` of a designated
   initializer. clice completes through it. Patches: **0021** added.
+- **CMake 4.5: `import std` is CMake's own.** CMake 4.5 builds `std` and
+  `std.compat` for every C++20 target that scans for modules, and with
+  `xclang::std` beside it, macOS builds failed on two `std` modules and MSVC
+  targets on a `modules.json` CMake could not find. With CMake 4.5 and later,
+  `find_package(xclang)` gives CMake xclang's module manifest for the build's
+  target, and `xclang::std` and `xclang_add_std()` build no module of their
+  own; a macOS build for the other architecture gets its `std` for that
+  architecture, which CMake 4.5.1 builds for the host's.
 
 ## [23.1.6.1](https://github.com/clice-io/xclang/releases/tag/23.1.6.1) — 2026-11-29
 

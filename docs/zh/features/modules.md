@@ -206,7 +206,8 @@ clang++ main.o math.o math-ops.o std.o -o shapes
 - **依赖扫描**：import 模块的源文件必须在所 import 模块的 `.pcm` 文件生成之后编译。CMake 与 Bazel 会运行 `clang-scan-deps`，按 P1689 格式写出每个源文件的模块依赖关系。
 - **语言选项必须一致**：如果 `.pcm` 与 import 它的文件在编译时使用了不同的语言选项（包括 `-std`、GNU 扩展、`-fno-exceptions`、`-fno-rtti` 等改变语言语义的参数），`clang` 会拒绝使用这个模块文件。宏定义（`-D`）、头文件搜索路径与优化级别则可以不同。若在使用 `-std=c++26` 编译的目标中 import 按 C++23 编译的 `std` 模块，编译会报错 `C++26 was disabled in precompiled file`。
 - **`std` 随每次构建编译**：由于预编译的 `.pcm` 只能供采用相同语言选项编译的文件 import，xclang 以源码形式附带 `std.cppm` 与 `std.compat.cppm`，并在每次构建内部将它们编译为静态库目标。启用[从源码构建运行时库](runtimes-from-source.md)时，`xclang::std` 与 `@xclang//bazel:std` 会基于对应的运行时库变体编译。
-- **无需实验性 CMake 开关**：CMake 内置的 `import std` 受 `CMAKE_EXPERIMENTAL_CXX_IMPORT_STD` 控制，其 UUID 会随 CMake 版本更新而变化。`xclang::std` 则是一个带有 `CXX_MODULES` 文件集的普通 `STATIC` 库，只需 CMake 3.28 的模块支持即可工作。
+- **无需实验性 CMake 开关**：在 CMake 4.5 之前，CMake 内置的 `import std` 受 `CMAKE_EXPERIMENTAL_CXX_IMPORT_STD` 控制，其 UUID 会随 CMake 版本更新而变化。`xclang::std` 则是一个带有 `CXX_MODULES` 文件集的普通 `STATIC` 库，只需 CMake 3.28 的模块支持即可工作。
+- **CMake 4.5 及以后版本自行构建 `std`**：它们的 `import std` 对所有扫描模块的 C++20 及以上目标默认开启，并按 import 方的每一组语言选项各构建一份 `std`。`find_package(xclang)` 会把旧版 CMake 下 `xclang::std` 所用的模块清单交给它们（`CMAKE_CXX_STDLIB_MODULES_JSON`，作用于当前目录及其子目录）：构建目标平台的清单、从源码构建的运行时库的清单，或带 `<malloc.h>` 修正的微软 STL 清单。此时 `xclang::std` 与 `xclang_add_std()` 不再构建模块，只把 C++ 标准与附加在其上的选项传递给 import 方。
 - **Bazel 中模块文件内嵌源码**：模块文件会内嵌其源文件（通过默认开启的 `modules_embed_all_files` 特性）。带 `-g` 编译且 import 它的文件需要读取这些源码，而在沙盒中只有模块文件、没有模块源文件本身。
 - **不支持头文件单元**：CMake 与 Bazel 均不支持构建头文件单元（header unit，`import <vector>;`）。
 
