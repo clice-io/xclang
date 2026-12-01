@@ -41,12 +41,12 @@ export const SOURCES = {
   /// one. (23.1.2.1 itself was built by LLVM's own release builds,
   /// llvm-linux-x64 and llvm-macos-arm64.)
   "bootstrap-linux": {
-    url: `${XCLANG}/23.1.5.3/xclang-23.1.5.3-x86_64-unknown-linux-gnu.tar.xz`,
-    sha256: "1b33d50eb4a21a77ba4fdf761a1793a749b6baee2c3d9e5bdfe8e754004938c7",
+    url: `${XCLANG}/23.1.6.1/xclang-23.1.6.1-x86_64-unknown-linux-gnu.tar.xz`,
+    sha256: "6d46d5fc5b56c88f2529d7318f886b3dfa790e384a8ec42dfbc33d58af10eb7e",
   },
   "bootstrap-macos": {
-    url: `${XCLANG}/23.1.5.3/xclang-23.1.5.3-aarch64-apple-darwin.tar.xz`,
-    sha256: "3cd5f8619eb74ab462ca9c53a9b97f9bf74982ed48186b4d2baf38cc18934d30",
+    url: `${XCLANG}/23.1.6.1/xclang-23.1.6.1-aarch64-apple-darwin.tar.xz`,
+    sha256: "19f97a3ea9ccd09d0528fa748039b8039a2be7598511c968d823ecb761143bb4",
   },
   /// What builds xclang's own command (xclang/build.ts): a released
   /// toolchain, the C compiler and linker of every host's binary (on Linux
