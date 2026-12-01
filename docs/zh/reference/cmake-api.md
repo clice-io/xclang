@@ -21,7 +21,7 @@ CMake 包位于每个工具链目录（以及 conda 软件包）的 `lib/cmake/x
 
 | 名称 | 类型 | |
 |---|---|---|
-| `xclang::std` | CMake 目标 | 针对当前构建目标平台的 libc++ `std` 与 `std.compat` 模块静态库（启用 `-stdlib=platform` 或 `XCLANG_STDLIB=platform` 时则为平台标准库的模块，如 MSVC 目标平台上的微软 STL）；仅当被其他目标链接时才会实际编译（[语言选项](../features/modules.md#cmake)） |
+| `xclang::std` | CMake 目标 | 针对当前构建目标平台的 libc++ `std` 与 `std.compat` 模块静态库（启用 `-stdlib=platform` 或 `XCLANG_STDLIB=platform` 时则为平台标准库的模块，如 MSVC 目标平台上的微软 STL）；仅当被其他目标链接时才会实际编译（[语言选项](../features/modules.md#cmake)）；在 CMake 4.5 及以后版本中改由 CMake 自带的 `import std` 从同一份源码构建，`xclang::std` 只为 import 方指定 C++ 标准（[行为说明](../features/modules.md#behavior)） |
 | `xclang_add_std(<name>)` | 函数 | 创建另一个标准库模块目标；其上的 `PUBLIC` 编译选项会传递给所有 import 它的目标 |
 | `xclang_debug_symbols(<program> [GSYM_ARGS <option>...])` | 函数 | 在每次链接 CMake 目标 `<program>` 后：调用单线程的 llvm-gsymutil 在其旁生成 `<program>.gsym`（每次运行产出逐字节相同的文件，`GSYM_ARGS` 追加在 `--num-threads=1` 之后），并将日志输出到 `<program>.gsym.log`；在 macOS 目标平台上会先生成 `<program>.dSYM`（[调试](../features/debugging.md#usage)）；在 MSVC 目标平台上不执行任何操作，由链接步骤直接写出 PDB |
 | `XCLANG_ROOT` | 变量 | 工具链目录 |

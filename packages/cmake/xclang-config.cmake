@@ -7,7 +7,10 @@
 #                       Microsoft's STL for an MSVC target), built for the
 #                       build's target with the settings of the directory
 #                       that called find_package(xclang), as they stand at
-#                       the end of its CMakeLists.txt
+#                       the end of its CMakeLists.txt; with CMake 4.5 and
+#                       later, CMake's own import std, from the same
+#                       sources, and xclang::std only the C++ standard of
+#                       its importers
 #   xclang_add_std(<name>)
 #                       another such library, for importers compiled with
 #                       other language options: they go on it as PUBLIC
@@ -171,7 +174,10 @@ elseif(NOT _xclang_manifest)
 endif()
 
 if(NOT COMMAND xclang_add_std)
-    function(xclang_add_std name)
+    # The sources of std and std.compat that the manifest names, with the
+    # include directories and options they compile with. Microsoft's are
+    # copied into <copies> first.
+    function(_xclang_std_sources copies sources_var includes_var options_var)
         get_property(_manifest GLOBAL PROPERTY XCLANG_STD_MANIFEST)
         get_filename_component(_dir "${_manifest}" DIRECTORY)
         file(READ "${_manifest}" _json)
@@ -193,7 +199,7 @@ if(NOT COMMAND xclang_add_std)
             foreach(_i RANGE ${_last})
                 string(JSON _source GET "${_json}" module-sources ${_i})
                 get_filename_component(_stem "${_source}" NAME_WLE)
-                set(_copy "${CMAKE_CURRENT_BINARY_DIR}/${name}/${_stem}.cppm")
+                set(_copy "${copies}/${_stem}.cppm")
                 file(READ "${_dir}/${_source}" _text)
                 string(REPLACE "\n#include <intrin.h>\n" "\n#include <intrin.h>\n#include <malloc.h>\n" _new "${_text}")
                 if(_stem STREQUAL "std" AND _new STREQUAL _text)
@@ -231,13 +237,30 @@ if(NOT COMMAND xclang_add_std)
             endforeach()
         endif()
         list(REMOVE_DUPLICATES _includes)
-        list(GET _sources 0 _first)
-        get_filename_component(_base "${_first}" DIRECTORY)
+        set(${sources_var} "${_sources}" PARENT_SCOPE)
+        set(${includes_var} "${_includes}" PARENT_SCOPE)
+        set(${options_var} "${_options}" PARENT_SCOPE)
+    endfunction()
 
-        add_library(${name} STATIC EXCLUDE_FROM_ALL)
-        target_sources(${name} PUBLIC FILE_SET CXX_MODULES BASE_DIRS "${_base}" FILES ${_sources})
-        target_include_directories(${name} SYSTEM PRIVATE ${_includes})
-        target_compile_options(${name} PRIVATE ${_options})
+    function(xclang_add_std name)
+        if(CMAKE_VERSION VERSION_LESS 4.5)
+            _xclang_std_sources("${CMAKE_CURRENT_BINARY_DIR}/${name}" _sources _includes _options)
+            list(GET _sources 0 _first)
+            get_filename_component(_base "${_first}" DIRECTORY)
+            add_library(${name} STATIC EXCLUDE_FROM_ALL)
+            target_sources(${name} PUBLIC FILE_SET CXX_MODULES BASE_DIRS "${_base}" FILES ${_sources})
+            target_include_directories(${name} SYSTEM PRIVATE ${_includes})
+            target_compile_options(${name} PRIVATE ${_options})
+            set_target_properties(${name} PROPERTIES CXX_SCAN_FOR_MODULES ON)
+        else()
+            # CMake's std (above): a library of no code, for the options
+            # put on it to reach its importers.
+            set(_source "${CMAKE_CURRENT_BINARY_DIR}/${name}.cpp")
+            if(NOT EXISTS "${_source}")
+                file(WRITE "${_source}" "// ${name}: import std is CMake's, for the importers of this library.\n")
+            endif()
+            add_library(${name} OBJECT EXCLUDE_FROM_ALL "${_source}")
+        endif()
         # Importers start from the standard it is built with.
         get_target_property(_standard ${name} CXX_STANDARD)
         if(NOT _standard OR _standard STREQUAL "98" OR _standard LESS 20)
@@ -246,7 +269,6 @@ if(NOT COMMAND xclang_add_std)
         if(cxx_std_${_standard} IN_LIST CMAKE_CXX_COMPILE_FEATURES)
             target_compile_features(${name} PUBLIC cxx_std_${_standard})
         endif()
-        set_target_properties(${name} PROPERTIES CXX_SCAN_FOR_MODULES ON)
     endfunction()
 
     # xclang::std is made at the end of the directory that first asked for
@@ -310,6 +332,60 @@ if(NOT COMMAND xclang_add_std)
                 "-DXCLANG_GSYM_ARGS=${_args}" -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
             VERBATIM)
     endfunction()
+endif()
+
+# CMake 4.5 and later build std and std.compat themselves, for every
+# target of C++20 or later that scans for modules, once per set of language
+# options among their importers: xclang::std then builds none of its own,
+# which would be a second std. They build them from the manifest above,
+# CMAKE_CXX_STDLIB_MODULES_JSON for the directory that called
+# find_package(xclang) and below: clang reports none for an MSVC target or
+# for the runtimes from source. For Microsoft's STL, a manifest in libc++'s
+# form names the package's copies (_xclang_std_sources).
+get_property(_xclang_modules_json GLOBAL PROPERTY _XCLANG_STD_MODULES_JSON)
+if(NOT CMAKE_VERSION VERSION_LESS 4.5 AND NOT _xclang_modules_json)
+    get_property(_xclang_manifest GLOBAL PROPERTY XCLANG_STD_MANIFEST)
+    set(_xclang_modules_json "${_xclang_manifest}")
+    file(READ "${_xclang_manifest}" _xclang_json)
+    string(JSON _xclang_library ERROR_VARIABLE _xclang_none GET "${_xclang_json}" library)
+    if(_xclang_library STREQUAL "microsoft/STL")
+        set(_xclang_copies "${CMAKE_CURRENT_BINARY_DIR}/xclang_std")
+        _xclang_std_sources("${_xclang_copies}" _xclang_sources _xclang_includes _xclang_options)
+        set(_xclang_modules "")
+        foreach(_xclang_source IN LISTS _xclang_sources)
+            get_filename_component(_xclang_name "${_xclang_source}" NAME_WLE)
+            get_filename_component(_xclang_file "${_xclang_source}" NAME)
+            list(APPEND _xclang_modules
+                "{\"logical-name\": \"${_xclang_name}\", \"source-path\": \"${_xclang_file}\", \"is-std-library\": true}")
+        endforeach()
+        list(JOIN _xclang_modules ", " _xclang_modules)
+        set(_xclang_json "{\"version\": 1, \"revision\": 1, \"modules\": [${_xclang_modules}]}\n")
+        set(_xclang_old "")
+        if(EXISTS "${_xclang_copies}/modules.json")
+            file(READ "${_xclang_copies}/modules.json" _xclang_old)
+        endif()
+        if(NOT _xclang_old STREQUAL _xclang_json)
+            file(WRITE "${_xclang_copies}/modules.json" "${_xclang_json}")
+        endif()
+        set(_xclang_modules_json "${_xclang_copies}/modules.json")
+    endif()
+    set_property(GLOBAL PROPERTY _XCLANG_STD_MODULES_JSON "${_xclang_modules_json}")
+endif()
+# CMake 4.5 builds that std for the host's architecture of macOS, not for
+# CMAKE_OSX_ARCHITECTURES: its synthesized targets take the default one,
+# _CMAKE_APPLE_ARCHS_DEFAULT. The build's instead.
+if(_xclang_modules_json AND APPLE)
+    list(LENGTH CMAKE_OSX_ARCHITECTURES _xclang_count)
+    if(_xclang_count EQUAL 1)
+        set(_CMAKE_APPLE_ARCHS_DEFAULT "${CMAKE_OSX_ARCHITECTURES}")
+    endif()
+endif()
+# CMake found its manifest, or failed to, when it found the compiler (for an
+# MSVC target it looks for the STL's only, in the toolset of its headers):
+# the package's stands in for both.
+if(_xclang_modules_json AND NOT DEFINED CACHE{CMAKE_CXX_STDLIB_MODULES_JSON})
+    set(CMAKE_CXX_STDLIB_MODULES_JSON "${_xclang_modules_json}")
+    set(CMAKE_CXX_COMPILER_IMPORT_STD_ERROR_MESSAGE "")
 endif()
 
 # The linker's ThinLTO cache: with XCLANG_THINLTO_CACHE, an absolute

@@ -263,10 +263,19 @@ Full option lists are in the [CMake API](../reference/cmake-api.md) and the
   inside each build. When [runtimes from source](runtimes-from-source.md) are
   enabled, `xclang::std` and `@xclang//bazel:std` compile against that runtime
   variant.
-- **No experimental CMake switch**: CMake's built-in `import std` is gated
-  behind `CMAKE_EXPERIMENTAL_CXX_IMPORT_STD`, whose UUID changes across CMake
-  versions. `xclang::std` is a regular `STATIC` library with a `CXX_MODULES`
-  file set, so it needs only the module support of CMake 3.28.
+- **No experimental CMake switch**: before CMake 4.5, CMake's built-in
+  `import std` is gated behind `CMAKE_EXPERIMENTAL_CXX_IMPORT_STD`, whose UUID
+  changes across CMake versions. `xclang::std` is a regular `STATIC` library
+  with a `CXX_MODULES` file set, so it needs only the module support of
+  CMake 3.28.
+- **CMake 4.5 and later build `std` themselves**: their `import std` is on for
+  every target of C++20 or later that scans for modules, with one `std` for
+  each set of language options among the importers. `find_package(xclang)`
+  passes them the module manifest that `xclang::std` builds from on older
+  CMake (`CMAKE_CXX_STDLIB_MODULES_JSON`, for the directory and below): the
+  build target's, that of the runtimes from source, or Microsoft's STL with the
+  `<malloc.h>` fix. `xclang::std` and `xclang_add_std()` then build no module;
+  they carry the C++ standard and the options put on them to their importers.
 - **Embedded sources in Bazel**: a module file embeds its sources (the
   `modules_embed_all_files` feature, on by default). An importer compiled
   with `-g` reads them, and in the sandbox it has the module file but not
