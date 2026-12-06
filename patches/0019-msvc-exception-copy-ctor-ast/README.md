@@ -43,8 +43,8 @@ importer that includes the header the module includes.
   reviewed since 2025-07; the fixes above are not on it.
 - From: #114075 at 4698bff9789ee73a2161f49ba509b0ce705ec49f, rebased onto
   23.1.5, with the changes above.
-- Checked: applies to 23.1.5 and 23.1.6 with `patch -F0` after the patches
-  before it; 23.1.6 changed none of its files. A clang 23.1.5 with
+- Checked: applies to 23.1.5, 23.1.6 and 23.1.7 with `patch -F0` after the
+  patches before it; 23.1.6 and 23.1.7 changed none of its files. A clang 23.1.5 with
   assertions, built with the series, passes both tests and clang's Modules,
   PCH, CodeGenCXX, SemaCXX and ClangScanDeps tests. With one fix taken out,
   the modules test fails: without the order, six builds of one module with

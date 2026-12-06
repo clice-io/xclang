@@ -11,7 +11,7 @@ index 892715a6dac2..e311bf002ac2 100644
  
    /// ParseInitializerWithPotentialDesignator - Parse the 'initializer'
 diff --git a/clang/include/clang/Sema/CodeCompleteConsumer.h b/clang/include/clang/Sema/CodeCompleteConsumer.h
-index 660758cbf572..1d4b92245682 100644
+index c26f4e33d289..a9a3a8c6598a 100644
 --- a/clang/include/clang/Sema/CodeCompleteConsumer.h
 +++ b/clang/include/clang/Sema/CodeCompleteConsumer.h
 @@ -35,6 +35,7 @@
@@ -21,8 +21,8 @@ index 660758cbf572..1d4b92245682 100644
 +class CodeCompletionHook;
  class Decl;
  class DeclContext;
- class Expr;
-@@ -1244,6 +1245,10 @@ public:
+ class FunctionDecl;
+@@ -1233,6 +1234,10 @@ public:
                                           bool Braced) {}
    //@}
  
@@ -420,7 +420,7 @@ index 40d78b5d3d2a..b41706a912e3 100644
    while (!isEofOrEom()) {
      trailingComma = false;
 diff --git a/clang/lib/Sema/SemaCodeComplete.cpp b/clang/lib/Sema/SemaCodeComplete.cpp
-index 7156b7e0ff17..dcb9939c7e99 100644
+index bd239adb0f21..8a18a54c8564 100644
 --- a/clang/lib/Sema/SemaCodeComplete.cpp
 +++ b/clang/lib/Sema/SemaCodeComplete.cpp
 @@ -4725,6 +4725,9 @@ static void MaybeAddOverrideCalls(Sema &S, DeclContext *InContext,

@@ -25,8 +25,9 @@ With its test, `clang/test/Modules/pr245967.cppm`.
 - From: 5ca68f2035689d1a0a1e9fd52914501e8d381621 as it is, regenerated
   against 23.1.6, whose `SemaTemplateDeductionGuide.cpp` it applies to with
   offsets of up to three lines.
-- Checked: applies to 23.1.6 with `patch -F0` after the patches before it;
-  the declarations it uses (`trackLocalOwningModule`,
-  `setModuleOwnershipKind`, `setLocalOwningModule`, which is public) are in
-  23.1.6's headers. The smoke test precompiles the issue's module and
-  compiles its importer on every host.
+- Checked: applies to 23.1.6 and 23.1.7 with `patch -F0` after the patches
+  before it; 23.1.7 changed none of its files. The declarations it uses
+  (`trackLocalOwningModule`, `setModuleOwnershipKind`,
+  `setLocalOwningModule`, which is public) are in 23.1.6's and 23.1.7's
+  headers. The smoke test precompiles the issue's module and compiles its
+  importer on every host.

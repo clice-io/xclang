@@ -8,6 +8,19 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
+- **LLVM 23.1.7.** Among its fixes: disabling `AArch64CodeLayoutOpt` on
+  Windows targets (llvm/llvm-project#225974); X86 SEH unwind v3 epilog
+  `SEH_Push2Regs` order (llvm/llvm-project#237829); register-spiller bugs in
+  `InlineSpiller` (llvm/llvm-project#237148, llvm/llvm-project#243055);
+  miscompiles in the X86 backend (llvm/llvm-project#244835), InstCombine's
+  select-of-zero fold (llvm/llvm-project#245874) and VPlan vectorization
+  (llvm/llvm-project#233141); and `llvm::erase` / `llvm::erase_if` computing
+  `end()` after removal (llvm/llvm-project#243189).
+- **Patches: 0002 and 0003 dropped.** Both code-completion patches
+  (`0002-completion-unresolved-member-base` and
+  `0003-completion-context-base-expr`) were replaced by **0021**'s
+  `CodeCompletionHook` (clice switched in clice#1191).
+
 ## [23.1.6.2](https://github.com/clice-io/xclang/releases/tag/23.1.6.2) — 2026-12-01
 
 Built by 23.1.6.1.

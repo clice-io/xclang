@@ -13,11 +13,11 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 export const ROOT = path.resolve(import.meta.dirname, "..");
 export const WORK = path.resolve(process.env.XCLANG_WORK ?? path.join(ROOT, "work"));
 
-export const LLVM_VERSION = "23.1.6";
+export const LLVM_VERSION = "23.1.7";
 /// The commit of llvmorg-<LLVM_VERSION>: the revision clang --version names,
 /// as LLVM's own release builds do (toolchain/toolchain.ts). Without it, LLVM
 /// records the commit of whatever git checkout holds the source, xclang's.
-export const LLVM_COMMIT = "5b10d2d74929eae78912771222c9855af97496f4";
+export const LLVM_COMMIT = "6532c21545b74e8dbc62183785d397da73e2442e";
 export const LLVM_MAJOR = LLVM_VERSION.split(".")[0];
 export const MINGW_VERSION = "14.0.0";
 export const MUSL_VERSION = "1.2.6";
@@ -34,19 +34,19 @@ const XCLANG = `${GH}/clice-io/xclang/releases/download`;
 export const SOURCES = {
   "llvm-project": {
     url: `${LLVM}/llvm-project-${LLVM_VERSION}.src.tar.xz`,
-    sha256: "d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da",
+    sha256: "dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c",
   },
   /// The bootstrap compiler: an xclang release, pinned and moved forward
   /// deliberately, whose Linux x64 and macOS arm64 toolchains build the next
   /// one. (23.1.2.1 itself was built by LLVM's own release builds,
   /// llvm-linux-x64 and llvm-macos-arm64.)
   "bootstrap-linux": {
-    url: `${XCLANG}/23.1.6.1/xclang-23.1.6.1-x86_64-unknown-linux-gnu.tar.xz`,
-    sha256: "6d46d5fc5b56c88f2529d7318f886b3dfa790e384a8ec42dfbc33d58af10eb7e",
+    url: `${XCLANG}/23.1.6.2/xclang-23.1.6.2-x86_64-unknown-linux-gnu.tar.xz`,
+    sha256: "0d7cc2eb9c8345553c61367f9dfcb16d95c50e4ca54a36a955781818bfe66bef",
   },
   "bootstrap-macos": {
-    url: `${XCLANG}/23.1.6.1/xclang-23.1.6.1-aarch64-apple-darwin.tar.xz`,
-    sha256: "19f97a3ea9ccd09d0528fa748039b8039a2be7598511c968d823ecb761143bb4",
+    url: `${XCLANG}/23.1.6.2/xclang-23.1.6.2-aarch64-apple-darwin.tar.xz`,
+    sha256: "8fdd21d6594e80b6c3b55698e8cb137213258cc5dab67d8e2a522643dd5c74bb",
   },
   /// What builds xclang's own command (xclang/build.ts): a released
   /// toolchain, the C compiler and linker of every host's binary (on Linux
@@ -108,24 +108,24 @@ export const SOURCES = {
   },
   "llvm-linux-x64": {
     url: `${LLVM}/LLVM-${LLVM_VERSION}-Linux-X64.tar.zst`,
-    sha256: "59e14234f145927f982b50627e8bafaf2fca50151b7d973d6a0b40796ddcfe9a",
+    sha256: "bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0",
   },
-  /// 23.1.6 has no macOS build of LLVM's: 23.1.5's stands in.
+  /// 23.1.6 and 23.1.7 have no macOS build of LLVM's: 23.1.5's stands in.
   "llvm-macos-arm64": {
     url: `${GH}/llvm/llvm-project/releases/download/llvmorg-23.1.5/LLVM-23.1.5-macOS-ARM64.tar.zst`,
     sha256: "503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b",
   },
   "llvm-linux-arm64": {
     url: `${LLVM}/LLVM-${LLVM_VERSION}-Linux-ARM64.tar.zst`,
-    sha256: "be9ce7840a8f5273cb22305cc6227f737f05735d84df889dad0e123660902698",
+    sha256: "c857d14fc85529a275f37299592886b6e15054200c33694527a07f34fc216260",
   },
   "llvm-windows-x64": {
     url: `${LLVM}/clang+llvm-${LLVM_VERSION}-x86_64-pc-windows-msvc.tar.xz`,
-    sha256: "16af05919cf36958dfb4ddaa4fc4d9d4ff577f5daeb76bc112ea49cd8ced82b2",
+    sha256: "3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0",
   },
   "llvm-windows-arm64": {
     url: `${LLVM}/clang+llvm-${LLVM_VERSION}-aarch64-pc-windows-msvc.tar.xz`,
-    sha256: "fa5a25df6a1405fdfb9942f4d5cc73bfc3b8b31cfd43ee2fbd43bd2e3168be01",
+    sha256: "68c706884a3f12f1946affcb70f1b35563324a35c0a1c4b8daf1d50f2cb8fd9c",
   },
   "mingw-w64": {
     url: `${GH}/mingw-w64/mingw-w64/archive/refs/tags/v${MINGW_VERSION}.tar.gz`,
