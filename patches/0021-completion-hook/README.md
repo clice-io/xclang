@@ -13,7 +13,7 @@ that the next case is clice's code:
 - `CodeCompletionHook` (clang/include/clang/Sema/SemaCodeCompletion.h) has
   a virtual member function for each entry point of `SemaCodeCompletion`,
   the `CodeComplete*` and `Produce*SignatureHelp` functions the parser
-  calls (65 in LLVM 23.1.6), of the same name, taking the `Sema` and the
+  calls (65 in LLVM 23.1.7), of the same name, taking the `Sema` and the
   entry point's parameters, and for `Produce*SignatureHelp` the
   `QualType &` they return. Each entry point starts by calling it; true
   means the hook has produced the results, and Sema does nothing more. All
@@ -31,8 +31,7 @@ Without a hook, as in clangd and `clang -code-completion-at`, Sema
 completes as before. The patch adds a virtual function to
 `CodeCompleteConsumer` and a parameter to
 `SemaCodeCompletion::CodeCompleteDesignator`: everything using them is
-built with it. 0002 and 0003 stay until clice completes through the hook;
-the release after that drops them.
+built with it.
 
 At an LLVM upgrade, `hook.ts` writes and checks the part of the patch that
 follows from `SemaCodeCompletion`: the hook's member function for each entry
@@ -58,14 +57,15 @@ start with its call.
 - Upstream: not submitted: an extension point for clice, which nothing in
   LLVM uses.
 - From: written here, after clice's prototype of 2026-12-01.
-- Checked: applies to 23.1.6 with `patch -F0` after the patches before it;
-  `hook.ts` passes. tests/libclang (`completion.cpp`) completes through a
-  hook: one that produces the results of a member access replaces Sema's,
-  one that leaves an ordinary name to Sema has Sema's, and the type it gives
-  `f({.x = 1, .^})` from the overloads, asked before the point, gives the
-  designators of `A`, with the `{` location. It passes against a clang
-  23.1.6 with assertions and ASan, built with the series, whose
+- Checked: regenerated against 23.1.7 after dropping 0002 and 0003; applies
+  to 23.1.7 with `patch -F0` after the patches before it; `hook.ts` passes
+  (23.1.7 changed none of its files). tests/libclang (`completion.cpp`)
+  completes through a hook: one that produces the results of a member access
+  replaces Sema's, one that leaves an ordinary name to Sema has Sema's, and
+  the type it gives `f({.x = 1, .^})` from the overloads, asked before the
+  point, gives the designators of `A`, with the `{` location. Tested against
+  a clang 23.1.6 with assertions and ASan, built with the series, whose
   CodeCompletion and Index tests give what they give without 0021: 472
-  pass, and `Index/complete-arrow-dot.cpp` fails on the context that 0002
-  reports. The test passes on the eight hosts of run
+  pass, and `Index/complete-arrow-dot.cpp` failed only on the context that
+  0002 reported (now dropped). The test passes on the eight hosts of run
   [46462835996](https://github.com/clice-io/xclang/actions/runs/46462835996).
