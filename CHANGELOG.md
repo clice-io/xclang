@@ -8,6 +8,10 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
+## [23.1.7.1](https://github.com/clice-io/xclang/releases/tag/23.1.7.1) — 2026-12-06
+
+Built by 23.1.6.2.
+
 - **LLVM 23.1.7.** Among its fixes: disabling `AArch64CodeLayoutOpt` on
   Windows targets (llvm/llvm-project#225974); X86 SEH unwind v3 epilog
   `SEH_Push2Regs` order (llvm/llvm-project#237829); register-spiller bugs in
@@ -20,6 +24,8 @@ the [patches](docs/en/reference/patches.md) of its tag.
   (`0002-completion-unresolved-member-base` and
   `0003-completion-context-base-expr`) were replaced by **0021**'s
   `CodeCompletionHook` (clice switched in clice#1191).
+- **Vendor SDKs: the version table of 12-06**: Windows SDK 10.0.28000.3231,
+  and the presets of GitHub's runner images now.
 
 ## [23.1.6.2](https://github.com/clice-io/xclang/releases/tag/23.1.6.2) — 2026-12-01
 
