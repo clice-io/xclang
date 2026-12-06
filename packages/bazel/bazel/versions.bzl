@@ -1,26 +1,26 @@
 """The release the module stands for: its version, and the sha256 of each
 of its archives (packages/bazel/bazel.ts, from the release's SHA256SUMS)."""
 
-VERSION = "23.1.6.2"
+VERSION = "23.1.7.1"
 
 SHA256 = {
-    "libclang-23.1.6.2-aarch64-apple-darwin-asan.tar.xz": "2442ba336102653da2605d19e7a1d43668057d7aa318bea8fda463f97a2ca9cb",
-    "libclang-23.1.6.2-aarch64-apple-darwin.tar.xz": "8d321d951c9bf115e46b4bff47ce7d25e4d1b61b5eb05fe804de4bff14d238bc",
-    "libclang-23.1.6.2-aarch64-unknown-linux-gnu.tar.xz": "36cd23ab7c1e793b434a0e98f4f9895d4ce6617204313a3fecd5f387f45881a3",
-    "libclang-23.1.6.2-aarch64-unknown-linux-musl.tar.xz": "0d4e29973443731979b5f2d8a1d845d007ae999fbba04791394922a8d5445198",
-    "libclang-23.1.6.2-aarch64-w64-mingw32.tar.xz": "11db982dafe2a65b681a0a6278dffa5fa9a585abcf73a8ac243eadd10a861a85",
-    "libclang-23.1.6.2-x86_64-apple-darwin.tar.xz": "e5cbc6ad2256f92905bf4d2776332b433c897322c2d3a4c721e02455bc97f0c5",
-    "libclang-23.1.6.2-x86_64-unknown-linux-gnu-asan.tar.xz": "3fa5d770eda729ae974b995f505017151d05d107e7c5f090f8294ff02964f8fc",
-    "libclang-23.1.6.2-x86_64-unknown-linux-gnu.tar.xz": "12530d0877c0a3e50783b04df0dfeef87b174383424757029ff2b8b54397647f",
-    "libclang-23.1.6.2-x86_64-unknown-linux-musl.tar.xz": "1c94044e50a92664ad08761f9d7f32c19a0b4c4987ba6363364182ba08e2c520",
-    "libclang-23.1.6.2-x86_64-w64-mingw32.tar.xz": "9c9b341b363239a76face05de73902e857c353ef3b51bbc9477c0a394806fb44",
-    "llvm-option-inc-23.1.6.2.tar.xz": "9c36d091b721aee8bb76e3b15766a5ef93ec620f87b6ade764f225be00e59418",
-    "xclang-23.1.6.2-aarch64-apple-darwin.tar.xz": "8fdd21d6594e80b6c3b55698e8cb137213258cc5dab67d8e2a522643dd5c74bb",
-    "xclang-23.1.6.2-aarch64-unknown-linux-gnu.tar.xz": "1812bc4c9f3b1077aaf2bd8d5091cc47e5b15821470d6b56137d49cfec6d80e5",
-    "xclang-23.1.6.2-aarch64-unknown-linux-musl.tar.xz": "af02d4337a1efcd55635ef903847e9c27cba7720fec2a26057b2665a55e3f256",
-    "xclang-23.1.6.2-aarch64-w64-mingw32.tar.xz": "7b76653a0eadad21fe70b1cb6e50b0c4d3f3e1d711db7aa13e686618c3e6360e",
-    "xclang-23.1.6.2-x86_64-apple-darwin.tar.xz": "78561855eb6d22b86018bc2c1f7fe6533e930bf763f709566e4f80bb7f290fab",
-    "xclang-23.1.6.2-x86_64-unknown-linux-gnu.tar.xz": "0d7cc2eb9c8345553c61367f9dfcb16d95c50e4ca54a36a955781818bfe66bef",
-    "xclang-23.1.6.2-x86_64-unknown-linux-musl.tar.xz": "47814e6abb78aa753334866564b0d87810513aaa09e61bfb5750af3906ba20c9",
-    "xclang-23.1.6.2-x86_64-w64-mingw32.tar.xz": "dd424d2120302b0d0445fe917851da3b5212f0fe73d8b17f11b8f4d3c3780cef",
+    "libclang-23.1.7.1-aarch64-apple-darwin-asan.tar.xz": "5c12e2e62a151673758b08dcfd49e65d65766d94305d6697adb0735d908c751d",
+    "libclang-23.1.7.1-aarch64-apple-darwin.tar.xz": "8bd3a86635a7344ac486e3becf2e9dfb59ac3191f6ac7e2b3b305addd5c3f517",
+    "libclang-23.1.7.1-aarch64-unknown-linux-gnu.tar.xz": "9f1c87f9e3b27b18c0646c574dbae11fd7139054070e057daeb72a92f7c8a7eb",
+    "libclang-23.1.7.1-aarch64-unknown-linux-musl.tar.xz": "b488572ba9bb19259d29a0105fcf5f987c2ae52d02daadee06f6b11ecabafa65",
+    "libclang-23.1.7.1-aarch64-w64-mingw32.tar.xz": "825857cbd1e7589262167e0814e3dfaf52ba2fe807c38d233e3fa465d16f5573",
+    "libclang-23.1.7.1-x86_64-apple-darwin.tar.xz": "a589fcca25589b1c10dc605b69060135f75e63a4ee902c72e9267affd0e5e799",
+    "libclang-23.1.7.1-x86_64-unknown-linux-gnu-asan.tar.xz": "776ae153f0d6013887c7d77b7dbfede44b15136cce7311ed14589f28708a71c1",
+    "libclang-23.1.7.1-x86_64-unknown-linux-gnu.tar.xz": "a75e2cff401fa2d2a548c54893ed47b0dce2ad10fb5f928adeb678a0d87ea494",
+    "libclang-23.1.7.1-x86_64-unknown-linux-musl.tar.xz": "4196dcb5950dbb948c405bce05949e480831c3c06f56677e1d1410919bc4d920",
+    "libclang-23.1.7.1-x86_64-w64-mingw32.tar.xz": "38c3ad03c004d7a5446472f7a2a199a8c594156a329a39a50a43e9d5f1a280c3",
+    "llvm-option-inc-23.1.7.1.tar.xz": "1909b3551beec82cb4c25cb6bdb4494a54de07b425c358dc364962c38c824d5e",
+    "xclang-23.1.7.1-aarch64-apple-darwin.tar.xz": "9839aca19e884d06a49fdc969da3280640efc554469bb2d401b3f3fc5d1a508a",
+    "xclang-23.1.7.1-aarch64-unknown-linux-gnu.tar.xz": "10daa5bde4cde3187b2d871a52be9da78368e3d9c6c818cec371bfe16978aaf9",
+    "xclang-23.1.7.1-aarch64-unknown-linux-musl.tar.xz": "d1347a4c22d7783c9d20de263a2b643078ab5b8c2edb60a407ee6f5c43efbcef",
+    "xclang-23.1.7.1-aarch64-w64-mingw32.tar.xz": "eb7714f8811f921bda3e00d70788405a91ff8bb13334cd1594f50d81e3491efa",
+    "xclang-23.1.7.1-x86_64-apple-darwin.tar.xz": "8c938e5677f7f0fb2aa0e3c794a6187474787a4a5a07b705a38871e5d9ccbc8a",
+    "xclang-23.1.7.1-x86_64-unknown-linux-gnu.tar.xz": "ea62b4f6e3fc690e675bbe0eb02e8877cdb1265ab868855cedda01ac989659ac",
+    "xclang-23.1.7.1-x86_64-unknown-linux-musl.tar.xz": "dcf722569fceab46d50a95edc3c689320d24ba9f519ee8be117c10d4cbf4becf",
+    "xclang-23.1.7.1-x86_64-w64-mingw32.tar.xz": "5b9c14f5b6a7c62b71e47f569c821ebf1d22186f5049e4bb0a611ecbb5c943a3",
 }
