@@ -11,7 +11,7 @@ export const TRANSIENT = new RegExp([
   String.raw`\bHTTP[/ ]?(?:[\d.]+ )?5\d\d\b`, String.raw`\b50[0234]\b.*(?:Error|Gateway|Unavailable|Timeout)`,
   "Service Unavailable", "Bad Gateway", "Gateway Time-?out", "Internal Server Error",
   "timed? ?out", "ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "EAI_AGAIN", "ENOTFOUND", "socket hang up",
-  "connection reset", "unexpected EOF", "TLS handshake", "Could not resolve host", "fetch failed",
+  "connection reset", "unexpected EOF", "TLS handshake", "Could not resolve host", "error connecting to", "fetch failed",
   "secondary rate limit", "API rate limit exceeded", "early EOF", "RPC failed",
 ].join("|"), "i");
 
