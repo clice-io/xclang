@@ -1,0 +1,3876 @@
+diff --git a/clang/include/clang/AST/APValue.h b/clang/include/clang/AST/APValue.h
+index acbd922..dd1839f 100644
+--- a/clang/include/clang/AST/APValue.h
++++ b/clang/include/clang/AST/APValue.h
+@@ -13,6 +13,7 @@
+ #ifndef LLVM_CLANG_AST_APVALUE_H
+ #define LLVM_CLANG_AST_APVALUE_H
+ 
++#include "clang/AST/Reflection.h"
+ #include "clang/Basic/LLVM.h"
+ #include "llvm/ADT/APFixedPoint.h"
+ #include "llvm/ADT/APFloat.h"
+@@ -141,7 +142,8 @@ public:
+     Struct,
+     Union,
+     MemberPointer,
+-    AddrLabelDiff
++    AddrLabelDiff,
++    Reflection
+   };
+ 
+   class alignas(uint64_t) LValueBase {
+@@ -314,12 +316,23 @@ private:
+     const AddrLabelExpr* LHSExpr;
+     const AddrLabelExpr* RHSExpr;
+   };
++  struct ReflectionData {
++    // OperandKind will eventually have support for
++    // Null, TypeSourceInfo, TemplateReference, NamespaceReference, DeclRefExpr.
++    // Operand stores the opaque pointer of the reflection operand.
++    // Depending on the value of OperandKind, we can perform the
++    // corresponding cast to the associated type.
++    // If OperandKind is Null, then the ReflectionData represents
++    // a null reflection, and therefore Operand should be a nullptr.
++    ReflectionKind OperandKind;
++    const void *Operand;
++  };
+   struct MemberPointerData;
+ 
+   // We ensure elsewhere that Data is big enough for LV and MemberPointerData.
+-  typedef llvm::AlignedCharArrayUnion<void *, APSInt, APFloat, ComplexAPSInt,
+-                                      ComplexAPFloat, Vec, Mat, Arr, StructData,
+-                                      UnionData, AddrLabelDiffData>
++  typedef llvm::AlignedCharArrayUnion<
++      void *, APSInt, APFloat, ComplexAPSInt, ComplexAPFloat, Vec, Mat, Arr,
++      StructData, UnionData, AddrLabelDiffData, ReflectionData>
+       DataType;
+   static const size_t DataSize = sizeof(DataType);
+ 
+@@ -414,6 +427,14 @@ public:
+       : Kind(None), AllowConstexprUnknown(false) {
+     MakeArray(InitElts, Size);
+   }
++
++  /// Creates a new Reflection APValue.
++  /// \param OperandKind The kind of reflection.
++  /// \param Operand The entity being reflected.
++  APValue(ReflectionKind OperandKind, const void *Operand) : APValue() {
++    MakeReflection(OperandKind, Operand);
++  }
++
+   /// Creates a new struct APValue.
+   /// \param UninitStruct Marker. Pass an empty UninitStruct.
+   /// \param NumBases Number of bases.
+@@ -495,6 +516,7 @@ public:
+   bool isUnion() const { return Kind == Union; }
+   bool isMemberPointer() const { return Kind == MemberPointer; }
+   bool isAddrLabelDiff() const { return Kind == AddrLabelDiff; }
++  bool isReflection() const { return Kind == Reflection; }
+ 
+   void dump() const;
+   void dump(raw_ostream &OS, const ASTContext &Context) const;
+@@ -701,6 +723,16 @@ public:
+     return ((const AddrLabelDiffData *)(const char *)&Data)->RHSExpr;
+   }
+ 
++  ReflectionKind getReflectionOperandKind() const {
++    assert(isReflection() && "Invalid accessor");
++    return ((const ReflectionData *)(const char *)&Data)->OperandKind;
++  }
++
++  const void *getReflectionOpaqueOperand() const {
++    assert(isReflection() && "Invalid accessor");
++    return ((const ReflectionData *)(const char *)&Data)->Operand;
++  }
++
+   void setInt(APSInt I) {
+     assert(isInt() && "Invalid accessor");
+     *(APSInt *)(char *)&Data = std::move(I);
+@@ -800,6 +832,11 @@ private:
+   }
+   void MakeMemberPointer(const ValueDecl *Member, bool IsDerivedMember,
+                          ArrayRef<const CXXRecordDecl*> Path);
++  void MakeReflection(ReflectionKind OperandKind, const void *Operand) {
++    assert(isAbsent() && "Bad state change");
++    new ((void *)(char *)&Data) ReflectionData{OperandKind, Operand};
++    Kind = Reflection;
++  }
+   void MakeAddrLabelDiff() {
+     assert(isAbsent() && "Bad state change");
+     new ((void *)(char *)&Data) AddrLabelDiffData();
+diff --git a/clang/include/clang/AST/ASTContext.h b/clang/include/clang/AST/ASTContext.h
+index c21a907..67c1528 100644
+--- a/clang/include/clang/AST/ASTContext.h
++++ b/clang/include/clang/AST/ASTContext.h
+@@ -1353,6 +1353,7 @@ public:
+   CanQualType BFloat16Ty;
+   CanQualType Float16Ty; // C11 extension ISO/IEC TS 18661-3
+   CanQualType VoidPtrTy, NullPtrTy;
++  CanQualType MetaInfoTy;
+   CanQualType DependentTy, OverloadTy, BoundMemberTy, UnresolvedTemplateTy,
+       UnknownAnyTy;
+   CanQualType BuiltinFnTy;
+diff --git a/clang/include/clang/AST/BuiltinTypes.def b/clang/include/clang/AST/BuiltinTypes.def
+index 444be43..ee2f3f0 100644
+--- a/clang/include/clang/AST/BuiltinTypes.def
++++ b/clang/include/clang/AST/BuiltinTypes.def
+@@ -223,6 +223,9 @@ FLOATING_TYPE(Ibm128, Ibm128Ty)
+ 
+ //===- Language-specific types --------------------------------------------===//
+ 
++// 'std::meta::info' in C++
++BUILTIN_TYPE(MetaInfo, MetaInfoTy)
++
+ // This is the type of C++0x 'nullptr'.
+ BUILTIN_TYPE(NullPtr, NullPtrTy)
+ 
+diff --git a/clang/include/clang/AST/ComputeDependence.h b/clang/include/clang/AST/ComputeDependence.h
+index 3a3c868..2208b11 100644
+--- a/clang/include/clang/AST/ComputeDependence.h
++++ b/clang/include/clang/AST/ComputeDependence.h
+@@ -56,6 +56,7 @@ class CXXTypeidExpr;
+ class MSPropertyRefExpr;
+ class MSPropertySubscriptExpr;
+ class CXXUuidofExpr;
++class CXXReflectExpr;
+ class CXXThisExpr;
+ class CXXThrowExpr;
+ class CXXBindTemporaryExpr;
+@@ -148,6 +149,7 @@ ExprDependence computeDependence(CXXTypeidExpr *E);
+ ExprDependence computeDependence(MSPropertyRefExpr *E);
+ ExprDependence computeDependence(MSPropertySubscriptExpr *E);
+ ExprDependence computeDependence(CXXUuidofExpr *E);
++ExprDependence computeDependence(CXXReflectExpr *E);
+ ExprDependence computeDependence(CXXThisExpr *E);
+ ExprDependence computeDependence(CXXThrowExpr *E);
+ ExprDependence computeDependence(CXXBindTemporaryExpr *E);
+diff --git a/clang/include/clang/AST/ExprCXX.h b/clang/include/clang/AST/ExprCXX.h
+index ae69d15..92c5977 100644
+--- a/clang/include/clang/AST/ExprCXX.h
++++ b/clang/include/clang/AST/ExprCXX.h
+@@ -25,6 +25,7 @@
+ #include "clang/AST/Expr.h"
+ #include "clang/AST/NestedNameSpecifier.h"
+ #include "clang/AST/OperationKinds.h"
++#include "clang/AST/Reflection.h"
+ #include "clang/AST/Stmt.h"
+ #include "clang/AST/StmtCXX.h"
+ #include "clang/AST/TemplateBase.h"
+@@ -5506,27 +5507,32 @@ public:
+ ///  - a type-id, or
+ ///  - an id-expression.
+ class CXXReflectExpr : public Expr {
++  friend class ASTStmtReader;
++  friend class ASTStmtWriter;
+ 
++private:
+   // TODO(Reflection): add support for TemplateReference, NamespaceReference and
+   // DeclRefExpr
+   using operand_type = llvm::PointerUnion<const TypeSourceInfo *>;
+ 
+   SourceLocation CaretCaretLoc;
++  ReflectionKind Kind;
+   operand_type Operand;
++  const TypeSourceInfo *Normalized = nullptr;
+ 
+-  CXXReflectExpr(SourceLocation CaretCaretLoc, const TypeSourceInfo *TSI);
++  CXXReflectExpr(ASTContext &C, SourceLocation CaretCaretLoc,
++                 const TypeSourceInfo *TSI);
+   CXXReflectExpr(EmptyShell Empty);
+ 
+ public:
+   static CXXReflectExpr *Create(ASTContext &C, SourceLocation OperatorLoc,
+-                                TypeSourceInfo *TL);
++                                const TypeSourceInfo *TSI,
++                                const TypeSourceInfo *Normalized = nullptr);
+ 
+   static CXXReflectExpr *CreateEmpty(ASTContext &C);
+ 
+   SourceLocation getBeginLoc() const LLVM_READONLY {
+-    return llvm::TypeSwitch<operand_type, SourceLocation>(Operand)
+-        .Case<const TypeSourceInfo *>(
+-            [](auto *Ptr) { return Ptr->getTypeLoc().getBeginLoc(); });
++    return CaretCaretLoc;
+   }
+ 
+   SourceLocation getEndLoc() const LLVM_READONLY {
+@@ -5537,6 +5543,16 @@ public:
+ 
+   /// Returns location of the '^^'-operator.
+   SourceLocation getOperatorLoc() const { return CaretCaretLoc; }
++  ReflectionKind getKind() const { return Kind; }
++  const void *getOpaqueValue() const {
++    return Normalized ? Normalized : Operand.getOpaqueValue();
++  }
++  const TypeSourceInfo *getNormalizedTypeSourceInfo() const {
++    return Normalized;
++  }
++  const TypeSourceInfo *getTypeSourceInfo() const {
++    return cast<const TypeSourceInfo *>(Operand);
++  }
+ 
+   child_range children() {
+     // TODO(Reflection)
+diff --git a/clang/include/clang/AST/PropertiesBase.td b/clang/include/clang/AST/PropertiesBase.td
+index fd3cce1..3c89b33 100644
+--- a/clang/include/clang/AST/PropertiesBase.td
++++ b/clang/include/clang/AST/PropertiesBase.td
+@@ -594,6 +594,31 @@ let Class = PropertyTypeCase<APValue, "LValue"> in {
+   }]>;
+ }
+ 
++def ReflectionKind : EnumPropertyType<"ReflectionKind">;
++
++let Class = PropertyTypeCase<APValue, "Reflection"> in {
++  def : Property<"reflectionKind", ReflectionKind> {
++    let Read = [{ node.getReflectionOperandKind() }];
++  }
++  def : Property<"reflectionType", QualType> {
++    let Conditional = [{ reflectionKind == ReflectionKind::Type }];
++    let Read = [{
++      static_cast<const TypeSourceInfo *>(node.getReflectionOpaqueOperand())->getType()
++    }];
++  }
++  def : Creator<[{
++    switch (reflectionKind) {
++    // TODO(Reflection): Add support for TypeSourceInfo, NamespaceReference
++    // TemplateReference and DeclRefExpr
++    case ReflectionKind::Null:
++      return APValue(reflectionKind, nullptr);
++    case ReflectionKind::Type:
++      return APValue(reflectionKind, ctx.getTrivialTypeSourceInfo(*reflectionType));
++    }
++    llvm_unreachable("unimplemented or unknow reflection entities");
++  }]>;
++}
++
+ // Type cases for DeclarationName.
+ def : PropertyTypeKind<DeclarationName, DeclarationNameKind,
+                        "node.getNameKind()">;
+diff --git a/clang/include/clang/AST/RecursiveASTVisitor.h b/clang/include/clang/AST/RecursiveASTVisitor.h
+index 165c632..7bc556d 100644
+--- a/clang/include/clang/AST/RecursiveASTVisitor.h
++++ b/clang/include/clang/AST/RecursiveASTVisitor.h
+@@ -2923,7 +2923,10 @@ DEF_TRAVERSE_STMT(CXXUnresolvedConstructExpr, {
+   TRY_TO(TraverseTypeLoc(S->getTypeSourceInfo()->getTypeLoc()));
+ })
+ 
+-DEF_TRAVERSE_STMT(CXXReflectExpr, {/*TODO*/})
++DEF_TRAVERSE_STMT(CXXReflectExpr, {
++  if (S->getKind() == ReflectionKind::Type)
++    TRY_TO(TraverseTypeLoc(S->getTypeSourceInfo()->getTypeLoc()));
++})
+ 
+ // These expressions all might take explicit template arguments.
+ // We traverse those if so.  FIXME: implement these.
+diff --git a/clang/include/clang/AST/Reflection.h b/clang/include/clang/AST/Reflection.h
+new file mode 100644
+index 0000000..bea8ed3
+--- /dev/null
++++ b/clang/include/clang/AST/Reflection.h
+@@ -0,0 +1,62 @@
++//===--- Reflection.h - Kind of reflection operands ---*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++// This file declares the kinds of reflection operands.
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_CLANG_AST_REFLECTION_H
++#define LLVM_CLANG_AST_REFLECTION_H
++
++#include "clang/AST/TypeBase.h"
++#include "llvm/Support/raw_ostream.h"
++
++namespace clang {
++
++// TODO(Reflection): Add support for Template, Namespace and DeclRefExpr.
++enum class ReflectionKind { Null, Type };
++
++inline llvm::raw_ostream &operator<<(llvm::raw_ostream &OS,
++                                     ReflectionKind Kind) {
++  switch (Kind) {
++  case ReflectionKind::Type:
++    OS << "type";
++    break;
++  case ReflectionKind::Null:
++    OS << "null";
++    break;
++  }
++
++  return OS;
++}
++
++/// [expr.reflect] p5, if a reflect-expression R matches the form
++/// ^^reflection-name it is interpreted as such; the identifier is looked up
++/// and the representation of R is determined as follows:
++/// - if lookup finds a type alias A, R represents the type the underlying
++///   entity of A if A was introduced by the declaration of a template
++///   parameter; otherwise, R represents A.
++
++/// [expr.reflect] p6, Given reflect-expression R of the form ^^type-id,
++/// if type-id is neither a placeholder type nor
++/// in the form of nested-name-specifier_opt template_opt simple-template-id
++/// then R represents the type denoted by the type-id
++
++// In particular, this means that e.g. '^^const Alias' is reflection of
++// a type, not an alias. For example:
++//
++// using foo = const int;
++// ^^int       // Type
++// ^^const int // Type
++// ^^foo       // Alias
++// ^^const foo // Type
++bool isTypeAliasAsReflectionName(QualType QT);
++
++} // namespace clang
++
++#endif
+diff --git a/clang/include/clang/AST/TypeBase.h b/clang/include/clang/AST/TypeBase.h
+index c965877..4886db6 100644
+--- a/clang/include/clang/AST/TypeBase.h
++++ b/clang/include/clang/AST/TypeBase.h
+@@ -2766,6 +2766,7 @@ public:
+   bool isUndeducedAutoType() const;             // C++11 auto or
+                                                 // C++14 decltype(auto)
+   bool isTypedefNameType() const;               // typedef or alias template
++  bool isMetaInfoType() const;                  // C++26 std::meta::info
+ 
+ #define IMAGE_TYPE(ImgType, Id, SingletonId, Access, Suffix) \
+   bool is##Id##Type() const;
+@@ -9051,6 +9052,10 @@ inline bool Type::isVoidType() const {
+   return isSpecificBuiltinType(BuiltinType::Void);
+ }
+ 
++inline bool Type::isMetaInfoType() const {
++  return isSpecificBuiltinType(BuiltinType::MetaInfo);
++}
++
+ inline bool Type::isHalfType() const {
+   // FIXME: Should we allow complex __fp16? Probably not.
+   return isSpecificBuiltinType(BuiltinType::Half);
+diff --git a/clang/include/clang/Basic/Builtins.h b/clang/include/clang/Basic/Builtins.h
+index 9054f94..d82ddab 100644
+--- a/clang/include/clang/Basic/Builtins.h
++++ b/clang/include/clang/Basic/Builtins.h
+@@ -47,6 +47,7 @@ enum LanguageID : uint16_t {
+   HLSL_LANG = 0x1000,        // builtin requires HLSL.
+   C23_LANG = 0x2000,         // builtin requires C23 or later.
+   C2Y_LANG = 0x4000,         // builtin requires C2y or later.
++  REFLECTION_LANG = 0x8000,  // builtin requires use of 'freflection' option.
+   ALL_LANGUAGES = C_LANG | CXX_LANG | OBJC_LANG, // builtin for all languages.
+   ALL_GNU_LANGUAGES = ALL_LANGUAGES | GNU_LANG,  // builtin requires GNU mode.
+   ALL_MS_LANGUAGES = ALL_LANGUAGES | MS_LANG     // builtin requires MS mode.
+@@ -466,6 +467,11 @@ public:
+     return strchr(getAttributesString(ID), 'G') != nullptr;
+   }
+ 
++  /// Returns true if this is a reflection metafunction builtin.
++  bool isReflectionMetafunctionBuiltin(unsigned ID) const {
++    return getInfo(ID).Langs & REFLECTION_LANG;
++  }
++
+ private:
+   std::pair<const InfosShard &, const Info &>
+   getShardAndInfo(unsigned ID) const;
+diff --git a/clang/include/clang/Basic/Builtins.td b/clang/include/clang/Basic/Builtins.td
+index 344a712..3116274 100644
+--- a/clang/include/clang/Basic/Builtins.td
++++ b/clang/include/clang/Basic/Builtins.td
+@@ -5950,3 +5950,8 @@ def CountedByRef : Builtin {
+   let Attributes = [NoThrow, CustomTypeChecking];
+   let Prototype = "int(...)";
+ }
++
++//===----------------------------------------------------------------------===//
++// C++26 reflection metafunctions.
++//===----------------------------------------------------------------------===//
++include "clang/Basic/BuiltinsMeta.td"
+diff --git a/clang/include/clang/Basic/BuiltinsMeta.td b/clang/include/clang/Basic/BuiltinsMeta.td
+new file mode 100644
+index 0000000..4d109a1
+--- /dev/null
++++ b/clang/include/clang/Basic/BuiltinsMeta.td
+@@ -0,0 +1,17 @@
++//===--- BuiltinsMeta.td - Builtins for reflection metafunctions ---*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===-------------------------------------------------------------------------===//
++
++// All metafunctions should be consteval.
++class CXXMetaBuiltin<string name, string prototype, list<Attribute> Attrs = []>
++    : LangBuiltin<"REFLECTION_LANG"> {
++  let Spellings = [!strconcat("__builtin_meta_", name)];
++  let Prototype = prototype;
++  let Attributes = !listconcat([Consteval], Attrs);
++}
++
++def MetaIsType : CXXMetaBuiltin<"is_type", "bool(std::meta::info)", [NoThrow]>;
+diff --git a/clang/include/clang/Basic/DiagnosticSemaKinds.td b/clang/include/clang/Basic/DiagnosticSemaKinds.td
+index 2cb79b6..54d261c 100644
+--- a/clang/include/clang/Basic/DiagnosticSemaKinds.td
++++ b/clang/include/clang/Basic/DiagnosticSemaKinds.td
+@@ -8625,6 +8625,10 @@ def err_uuidof_with_multiple_guids : Error<
+   "cannot call operator __uuidof on a type with multiple GUIDs">;
+ def err_incomplete_typeid : Error<"'typeid' of incomplete type %0">;
+ def err_variably_modified_typeid : Error<"'typeid' of variably modified type %0">;
++def err_reflect_variably_modified_type : Error<
++  "cannot reflect variably modified type %0">;
++def err_reflect_using_declaration : Error<
++  "cannot reflect a name found through a using-declaration">;
+ def err_static_illegal_in_new : Error<
+   "the 'static' modifier for the array size is not legal in new expressions">;
+ def err_array_new_needs_size : Error<
+diff --git a/clang/include/clang/Serialization/ASTBitCodes.h b/clang/include/clang/Serialization/ASTBitCodes.h
+index 65fb93f..2085416 100644
+--- a/clang/include/clang/Serialization/ASTBitCodes.h
++++ b/clang/include/clang/Serialization/ASTBitCodes.h
+@@ -1159,6 +1159,7 @@ enum PredefinedTypeIDs {
+ 
+   /// The placeholder type for unresolved templates.
+   PREDEF_TYPE_UNRESOLVED_TEMPLATE,
++  PREDEF_TYPE_META_INFO_ID,
+   // Sentinel value. Considered a predefined type but not useable as one.
+   PREDEF_TYPE_LAST_ID
+ };
+@@ -1168,7 +1169,7 @@ enum PredefinedTypeIDs {
+ ///
+ /// Type IDs for non-predefined types will start at
+ /// NUM_PREDEF_TYPE_IDs.
+-const unsigned NUM_PREDEF_TYPE_IDS = 529;
++const unsigned NUM_PREDEF_TYPE_IDS = 530;
+ 
+ // Ensure we do not overrun the predefined types we reserved
+ // in the enum PredefinedTypeIDs above.
+diff --git a/clang/lib/AST/APValue.cpp b/clang/lib/AST/APValue.cpp
+index fd51584..acc3d06 100644
+--- a/clang/lib/AST/APValue.cpp
++++ b/clang/lib/AST/APValue.cpp
+@@ -368,6 +368,10 @@ APValue::APValue(const APValue &RHS)
+     MakeAddrLabelDiff();
+     setAddrLabelDiff(RHS.getAddrLabelDiffLHS(), RHS.getAddrLabelDiffRHS());
+     break;
++  case Reflection:
++    MakeReflection(RHS.getReflectionOperandKind(),
++                   RHS.getReflectionOpaqueOperand());
++    break;
+   }
+ }
+ 
+@@ -423,6 +427,8 @@ void APValue::DestroyDataAndMakeUninit() {
+     ((MemberPointerData *)(char *)&Data)->~MemberPointerData();
+   else if (Kind == AddrLabelDiff)
+     ((AddrLabelDiffData *)(char *)&Data)->~AddrLabelDiffData();
++  else if (Kind == Reflection)
++    ((ReflectionData *)(char *)&Data)->~ReflectionData();
+   Kind = None;
+   AllowConstexprUnknown = false;
+ }
+@@ -432,6 +438,7 @@ bool APValue::needsCleanup() const {
+   case None:
+   case Indeterminate:
+   case AddrLabelDiff:
++  case Reflection:
+     return false;
+   case Struct:
+   case Union:
+@@ -480,6 +487,46 @@ static void profileIntValue(llvm::FoldingSetNodeID &ID, const llvm::APInt &V) {
+     ID.AddInteger((uint32_t)V.extractBitsAsZExtValue(std::min(32u, N - I), I));
+ }
+ 
++/// Unwrap reflected type for profiling
++static void profileTypeReflection(llvm::FoldingSetNodeID &ID, QualType QT) {
++  // TODO(Reflection)
++
++  if (isTypeAliasAsReflectionName(QT)) {
++    ID.AddBoolean(true);
++    if (const auto *TDT = dyn_cast<TypedefType>(QT.getTypePtr())) {
++      ID.AddPointer(TDT->getDecl()->getCanonicalDecl());
++    } else {
++      const auto *TST = cast<TemplateSpecializationType>(QT.getTypePtr());
++      auto *TD = cast<TypeAliasTemplateDecl>(
++          TST->getTemplateName().getAsTemplateDecl()->getCanonicalDecl());
++      const ASTContext &Ctx = TD->getASTContext();
++      // Alias identity depends on the template and arguments.
++      TemplateSpecializationType::Profile(
++          ID, ElaboratedTypeKeyword::None, TemplateName(TD),
++          TST->template_arguments(), /*Underlying=*/QualType(), Ctx);
++    }
++    return;
++  }
++
++  ID.AddBoolean(false);
++  QT.getCanonicalType().Profile(ID);
++}
++
++static void profileReflection(llvm::FoldingSetNodeID &ID, APValue V) {
++  ID.AddInteger(static_cast<int>(V.getReflectionOperandKind()));
++  switch (V.getReflectionOperandKind()) {
++  case ReflectionKind::Null:
++    return;
++  case ReflectionKind::Type: {
++    const TypeSourceInfo *Info =
++        static_cast<const TypeSourceInfo *>(V.getReflectionOpaqueOperand());
++    profileTypeReflection(ID, Info->getType());
++    return;
++  }
++  }
++  assert(false && "unknown or unimplemented reflection entities");
++}
++
+ void APValue::Profile(llvm::FoldingSetNodeID &ID) const {
+   // Note that our profiling assumes that only APValues of the same type are
+   // ever compared. As a result, we don't consider collisions that could only
+@@ -624,6 +671,9 @@ void APValue::Profile(llvm::FoldingSetNodeID &ID) const {
+     for (const CXXRecordDecl *D : getMemberPointerPath())
+       ID.AddPointer(D);
+     return;
++  case Reflection:
++    profileReflection(ID, *this);
++    return;
+   }
+ 
+   llvm_unreachable("Unknown APValue kind!");
+@@ -967,6 +1017,19 @@ void APValue::printPretty(raw_ostream &Out, const PrintingPolicy &Policy,
+     Out << " - ";
+     Out << "&&" << getAddrLabelDiffRHS()->getLabel()->getName();
+     return;
++  case APValue::Reflection:
++    switch (getReflectionOperandKind()) {
++    case ReflectionKind::Null:
++      Out << "std::meta::info{}";
++      break;
++    case ReflectionKind::Type: {
++      const auto *TInfo =
++          static_cast<const TypeSourceInfo *>(getReflectionOpaqueOperand());
++      Out << "^^" << TInfo->getType().stream(Policy);
++      break;
++    }
++    }
++    return;
+   }
+   llvm_unreachable("Unknown APValue kind!");
+ }
+@@ -1160,6 +1223,21 @@ LinkageInfo LinkageComputer::getLVForValue(const APValue &V,
+   case APValue::Matrix:
+     break;
+ 
++  case APValue::Reflection: {
++    if (V.getReflectionOperandKind() == ReflectionKind::Null)
++      break;
++    QualType T = static_cast<const TypeSourceInfo *>(
++                     V.getReflectionOpaqueOperand())->getType();
++    if (!isTypeAliasAsReflectionName(T))
++      return getLVForType(*T, computation);
++    if (const auto *Alias = dyn_cast<TypedefType>(T.getTypePtr()))
++      return getLVForDecl(Alias->getDecl(), computation);
++    auto *Spec = cast<TemplateSpecializationType>(T.getTypePtr());
++    MergeLV(getLVForDecl(Spec->getTemplateName().getAsTemplateDecl(), computation));
++    MergeLV(getLVForTemplateArgumentList(Spec->template_arguments(), computation));
++    break;
++  }
++
+   case APValue::AddrLabelDiff:
+     // Even for an inline function, it's not reasonable to treat a difference
+     // between the addresses of labels as an external value.
+diff --git a/clang/lib/AST/ASTContext.cpp b/clang/lib/AST/ASTContext.cpp
+index 95a1836..cd8fa17 100644
+--- a/clang/lib/AST/ASTContext.cpp
++++ b/clang/lib/AST/ASTContext.cpp
+@@ -1511,6 +1511,9 @@ void ASTContext::InitBuiltinTypes(const TargetInfo &Target,
+   // nullptr type (C++0x 2.14.7)
+   InitBuiltinType(NullPtrTy,           BuiltinType::NullPtr);
+ 
++  // std::meta::info type (C++26 21.4.1)
++  InitBuiltinType(MetaInfoTy, BuiltinType::MetaInfo);
++
+   // half type (OpenCL 6.1.1.1) / ARM NEON __fp16
+   InitBuiltinType(HalfTy, BuiltinType::Half);
+ 
+@@ -2366,6 +2369,12 @@ TypeInfo ASTContext::getTypeInfoImpl(const Type *T) const {
+       Width = Target->getPointerWidth(LangAS::Default);
+       Align = Target->getPointerAlign(LangAS::Default);
+       break;
++    case BuiltinType::MetaInfo:
++      // sizeof(std::meta::info) == sizeof(void*)
++      Width = Target->getPointerWidth(LangAS::Default);
++      // alignof(std::meta::info) == alignof(void*)
++      Align = Target->getPointerAlign(LangAS::Default);
++      break;
+     case BuiltinType::ObjCId:
+     case BuiltinType::ObjCClass:
+     case BuiltinType::ObjCSel:
+@@ -3568,6 +3577,7 @@ static void encodeTypeForFunctionPointerAuth(const ASTContext &Ctx,
+     case BuiltinType::VectorPair:
+     case BuiltinType::DMR1024:
+     case BuiltinType::DMR2048:
++    case BuiltinType::MetaInfo:
+       OS << "?";
+       return;
+ 
+@@ -9325,6 +9335,7 @@ static char getObjCEncodingForPrimitiveType(const ASTContext *C,
+     case BuiltinType::OCLReserveID:
+     case BuiltinType::OCLSampler:
+     case BuiltinType::Dependent:
++    case BuiltinType::MetaInfo:
+ #define PPC_VECTOR_TYPE(Name, Id, Size) \
+     case BuiltinType::Id:
+ #include "clang/Basic/PPCTypes.def"
+@@ -12826,6 +12837,9 @@ static QualType DecodeTypeFromStr(const char *&Str, const ASTContext &Context,
+   case 'M':
+     Type = Context.getObjCSuperType();
+     break;
++  case 'r':
++    Type = Context.MetaInfoTy;
++    break;
+   case 'a':
+     Type = Context.getBuiltinVaListType();
+     assert(!Type.isNull() && "builtin va list type not initialized!");
+diff --git a/clang/lib/AST/ASTImporter.cpp b/clang/lib/AST/ASTImporter.cpp
+index d743717..c020b0b 100644
+--- a/clang/lib/AST/ASTImporter.cpp
++++ b/clang/lib/AST/ASTImporter.cpp
+@@ -686,6 +686,7 @@ namespace clang {
+     ExpectedStmt VisitCXXThisExpr(CXXThisExpr *E);
+     ExpectedStmt VisitCXXBoolLiteralExpr(CXXBoolLiteralExpr *E);
+     ExpectedStmt VisitCXXPseudoDestructorExpr(CXXPseudoDestructorExpr *E);
++    ExpectedStmt VisitCXXReflectExpr(CXXReflectExpr *E);
+     ExpectedStmt VisitMemberExpr(MemberExpr *E);
+     ExpectedStmt VisitCallExpr(CallExpr *E);
+     ExpectedStmt VisitLambdaExpr(LambdaExpr *LE);
+@@ -8861,6 +8862,18 @@ ExpectedStmt ASTNodeImporter::VisitCXXBoolLiteralExpr(CXXBoolLiteralExpr *E) {
+                                     *ToTypeOrErr, *ToLocationOrErr);
+ }
+ 
++ExpectedStmt ASTNodeImporter::VisitCXXReflectExpr(CXXReflectExpr *E) {
++  Error Err = Error::success();
++  auto ToOperatorLoc = importChecked(Err, E->getOperatorLoc());
++  auto ToTSI = importChecked(Err, E->getTypeSourceInfo());
++  auto Normalized = importChecked(Err, E->getNormalizedTypeSourceInfo());
++  if (Err)
++    return std::move(Err);
++
++  return CXXReflectExpr::Create(Importer.getToContext(), ToOperatorLoc, ToTSI,
++                                Normalized);
++}
++
+ ExpectedStmt ASTNodeImporter::VisitMemberExpr(MemberExpr *E) {
+   Error Err = Error::success();
+   auto ToBase = importChecked(Err, E->getBase());
+@@ -10871,7 +10884,7 @@ ASTNodeImporter::ImportAPValue(const APValue &FromValue) {
+     }
+     break;
+   }
+-  case APValue::LValue:
++  case APValue::LValue: {
+     APValue::LValueBase Base;
+     QualType FromElemTy;
+     if (FromValue.getLValueBase()) {
+@@ -10942,6 +10955,26 @@ ASTNodeImporter::ImportAPValue(const APValue &FromValue) {
+     } else
+       Result.setLValue(Base, Offset, APValue::NoLValuePath{},
+                        FromValue.isNullPointer());
++    break;
++  }
++  case APValue::Reflection: {
++    switch (FromValue.getReflectionOperandKind()) {
++    case ReflectionKind::Null:
++      Result = APValue(ReflectionKind::Null, nullptr);
++      break;
++    case ReflectionKind::Type: {
++      auto *FromTSI =
++          const_cast<TypeSourceInfo *>(static_cast<const TypeSourceInfo *>(
++              FromValue.getReflectionOpaqueOperand()));
++      TypeSourceInfo *ToTSI = importChecked(Err, FromTSI);
++      if (Err)
++        return std::move(Err);
++      Result = APValue(ReflectionKind::Type, ToTSI);
++      break;
++    }
++    }
++    break;
++  }
+   }
+   if (Err)
+     return std::move(Err);
+diff --git a/clang/lib/AST/ByteCode/Compiler.cpp b/clang/lib/AST/ByteCode/Compiler.cpp
+index 113bf3c..9ab0f18 100644
+--- a/clang/lib/AST/ByteCode/Compiler.cpp
++++ b/clang/lib/AST/ByteCode/Compiler.cpp
+@@ -4527,6 +4527,26 @@ bool Compiler<Emitter>::VisitObjCArrayLiteral(const ObjCArrayLiteral *E) {
+   return this->emitError(E);
+ }
+ 
++template <class Emitter>
++bool Compiler<Emitter>::VisitCXXReflectExpr(const CXXReflectExpr *E) {
++  if (DiscardResult)
++    return true;
++
++  switch (E->getKind()) {
++  case ReflectionKind::Null: {
++    assert(false && "null reflection can't be constructed from parsing a "
++                    "reflection operand");
++    return false;
++  }
++  case ReflectionKind::Type: {
++    return this->emitReflectValue(E->getKind(), E->getOpaqueValue(), E);
++  }
++  }
++
++  assert(false && "unknown or unimplemented reflection entities");
++  return false;
++}
++
+ template <class Emitter>
+ bool Compiler<Emitter>::VisitExpressionTraitExpr(const ExpressionTraitExpr *E) {
+   assert(Ctx.getLangOpts().CPlusPlus);
+@@ -5044,6 +5064,8 @@ bool Compiler<Emitter>::visitZeroInitializer(PrimType T, QualType QT,
+     auto Sem = Ctx.getASTContext().getFixedPointSemantics(QT);
+     return this->emitConstFixedPoint(FixedPoint::zero(Sem), E);
+   }
++  case PT_Reflect:
++    return this->emitReflectValue(ReflectionKind::Null, nullptr, E);
+   }
+   llvm_unreachable("unknown primitive type");
+ }
+@@ -5263,6 +5285,7 @@ bool Compiler<Emitter>::emitConst(T Value, PrimType Ty, SourceInfo Info) {
+   case PT_IntAP:
+   case PT_IntAPS:
+   case PT_FixedPoint:
++  case PT_Reflect:
+     llvm_unreachable("Invalid integral type");
+     break;
+   }
+@@ -5817,6 +5840,9 @@ bool Compiler<Emitter>::visitAPValue(const APValue &Val, PrimType ValType,
+     APFloat F = Val.getFloat();
+     return this->emitFloat(F, Info);
+   }
++  if (Val.isReflection())
++    return this->emitReflectValue(Val.getReflectionOperandKind(),
++                                  Val.getReflectionOpaqueOperand(), Info);
+ 
+   if (Val.isMemberPointer()) {
+     if (const ValueDecl *MemberDecl = Val.getMemberPointerDecl()) {
+diff --git a/clang/lib/AST/ByteCode/Compiler.h b/clang/lib/AST/ByteCode/Compiler.h
+index 8af918f..2ca95ad 100644
+--- a/clang/lib/AST/ByteCode/Compiler.h
++++ b/clang/lib/AST/ByteCode/Compiler.h
+@@ -232,6 +232,7 @@ public:
+   bool VisitCXXTypeidExpr(const CXXTypeidExpr *E);
+   bool VisitObjCDictionaryLiteral(const ObjCDictionaryLiteral *E);
+   bool VisitObjCArrayLiteral(const ObjCArrayLiteral *E);
++  bool VisitCXXReflectExpr(const CXXReflectExpr *E);
+   bool VisitDesignatedInitUpdateExpr(const DesignatedInitUpdateExpr *E);
+ 
+   // Statements.
+diff --git a/clang/lib/AST/ByteCode/Context.cpp b/clang/lib/AST/ByteCode/Context.cpp
+index 4ca76ce..6af4003 100644
+--- a/clang/lib/AST/ByteCode/Context.cpp
++++ b/clang/lib/AST/ByteCode/Context.cpp
+@@ -539,6 +539,9 @@ OptPrimType Context::classify(QualType T) const {
+   if (T->isFixedPointType())
+     return PT_FixedPoint;
+ 
++  if (T->isMetaInfoType())
++    return PT_Reflect;
++
+   // Vector and complex types get here.
+   return std::nullopt;
+ }
+diff --git a/clang/lib/AST/ByteCode/Descriptor.cpp b/clang/lib/AST/ByteCode/Descriptor.cpp
+index fb41c98..1118267 100644
+--- a/clang/lib/AST/ByteCode/Descriptor.cpp
++++ b/clang/lib/AST/ByteCode/Descriptor.cpp
+@@ -16,6 +16,7 @@
+ #include "Pointer.h"
+ #include "PrimType.h"
+ #include "Record.h"
++#include "Reflect.h"
+ #include "Source.h"
+ #include "clang/AST/ExprCXX.h"
+ 
+diff --git a/clang/lib/AST/ByteCode/Disasm.cpp b/clang/lib/AST/ByteCode/Disasm.cpp
+index 4caf830..4a2e47d 100644
+--- a/clang/lib/AST/ByteCode/Disasm.cpp
++++ b/clang/lib/AST/ByteCode/Disasm.cpp
+@@ -318,6 +318,8 @@ static const char *primTypeToString(PrimType T) {
+     return "MemberPtr";
+   case PT_FixedPoint:
+     return "FixedPoint";
++  case PT_Reflect:
++    return "Reflect";
+   }
+   llvm_unreachable("Unhandled PrimType");
+ }
+diff --git a/clang/lib/AST/ByteCode/Interp.cpp b/clang/lib/AST/ByteCode/Interp.cpp
+index 46d161e..113bab9 100644
+--- a/clang/lib/AST/ByteCode/Interp.cpp
++++ b/clang/lib/AST/ByteCode/Interp.cpp
+@@ -3227,7 +3227,7 @@ constexpr bool OpReturns(Opcode Op) {
+          Op == OP_RetSint64 || Op == OP_RetUint64 || Op == OP_RetIntAP ||
+          Op == OP_RetIntAPS || Op == OP_RetBool || Op == OP_RetFixedPoint ||
+          Op == OP_RetPtr || Op == OP_RetMemberPtr || Op == OP_RetFloat ||
+-         Op == OP_EndSpeculation;
++         Op == OP_RetReflect || Op == OP_EndSpeculation;
+ }
+ 
+ #if USE_TAILCALLS
+diff --git a/clang/lib/AST/ByteCode/Interp.h b/clang/lib/AST/ByteCode/Interp.h
+index 2016790..a47a1a0 100644
+--- a/clang/lib/AST/ByteCode/Interp.h
++++ b/clang/lib/AST/ByteCode/Interp.h
+@@ -29,6 +29,7 @@
+ #include "MemberPointer.h"
+ #include "PrimType.h"
+ #include "Program.h"
++#include "Reflect.h"
+ #include "State.h"
+ #include "clang/AST/ASTContext.h"
+ #include "clang/AST/Expr.h"
+@@ -4073,6 +4074,12 @@ inline bool CheckDestruction(InterpState &S, CodePtr OpPC) {
+   return checkDestructor(S, OpPC, Ptr);
+ }
+ 
++inline bool ReflectValue(InterpState &S, CodePtr OpPC, ReflectionKind Kind,
++                         const void *Operand) {
++  S.Stk.push<Reflect>(Kind, Operand);
++  return true;
++}
++
+ //===----------------------------------------------------------------------===//
+ // Read opcode arguments
+ //===----------------------------------------------------------------------===//
+diff --git a/clang/lib/AST/ByteCode/InterpBuiltin.cpp b/clang/lib/AST/ByteCode/InterpBuiltin.cpp
+index 7071772..736a9df 100644
+--- a/clang/lib/AST/ByteCode/InterpBuiltin.cpp
++++ b/clang/lib/AST/ByteCode/InterpBuiltin.cpp
+@@ -4689,6 +4689,11 @@ bool InterpretBuiltin(InterpState &S, CodePtr OpPC, const CallExpr *Call,
+ 
+   const InterpFrame *Frame = S.Current;
+   switch (BuiltinID) {
++  case Builtin::BI__builtin_meta_is_type: {
++    auto R = S.Stk.pop<Reflect>();
++    S.Stk.push<Boolean>(Boolean::from(R.getKind() == ReflectionKind::Type));
++    return true;
++  }
+   case Builtin::BI__builtin_is_constant_evaluated:
+     return interp__builtin_is_constant_evaluated(S, OpPC, Frame, Call);
+ 
+diff --git a/clang/lib/AST/ByteCode/InterpBuiltinBitCast.cpp b/clang/lib/AST/ByteCode/InterpBuiltinBitCast.cpp
+index f136301..da09347 100644
+--- a/clang/lib/AST/ByteCode/InterpBuiltinBitCast.cpp
++++ b/clang/lib/AST/ByteCode/InterpBuiltinBitCast.cpp
+@@ -229,6 +229,8 @@ static bool CheckBitcastType(InterpState &S, CodePtr OpPC, QualType T,
+ 
+   T = T.getCanonicalType();
+ 
++  if (T->isMetaInfoType())
++    return unsupported(T);
+   if (T->isUnionType())
+     return diag(E_Union);
+   if (T->isPointerType())
+@@ -515,7 +517,7 @@ using PrimTypeVariant =
+                  Char<false>, Char<true>, Integral<16, false>,
+                  Integral<16, true>, Integral<32, false>, Integral<32, true>,
+                  Integral<64, false>, Integral<64, true>, IntegralAP<true>,
+-                 IntegralAP<false>, Boolean, Floating>;
++                 IntegralAP<false>, Boolean, Floating, Reflect>;
+ 
+ // NB: This implementation isn't exactly ideal, but:
+ //   1) We can't just do a bitcast here since we need to be able to
+diff --git a/clang/lib/AST/ByteCode/InterpStack.h b/clang/lib/AST/ByteCode/InterpStack.h
+index 2c02979..a83d173 100644
+--- a/clang/lib/AST/ByteCode/InterpStack.h
++++ b/clang/lib/AST/ByteCode/InterpStack.h
+@@ -17,6 +17,7 @@
+ #include "IntegralAP.h"
+ #include "MemberPointer.h"
+ #include "PrimType.h"
++#include "Reflect.h"
+ 
+ namespace clang {
+ namespace interp {
+@@ -203,6 +204,8 @@ private:
+       return PT_MemberPtr;
+     else if constexpr (std::is_same_v<T, FixedPoint>)
+       return PT_FixedPoint;
++    else if constexpr (std::is_same_v<T, Reflect>)
++      return PT_Reflect;
+ 
+     llvm_unreachable("unknown type push()'ed into InterpStack");
+   }
+diff --git a/clang/lib/AST/ByteCode/InterpState.cpp b/clang/lib/AST/ByteCode/InterpState.cpp
+index f6338cd..ff1b6ba 100644
+--- a/clang/lib/AST/ByteCode/InterpState.cpp
++++ b/clang/lib/AST/ByteCode/InterpState.cpp
+@@ -10,6 +10,7 @@
+ #include "InterpFrame.h"
+ #include "InterpStack.h"
+ #include "Program.h"
++#include "Reflect.h"
+ #include "State.h"
+ #include "clang/AST/DeclCXX.h"
+ #include "clang/AST/DeclTemplate.h"
+diff --git a/clang/lib/AST/ByteCode/Opcodes.td b/clang/lib/AST/ByteCode/Opcodes.td
+index 1705ad9..6d065aa 100644
+--- a/clang/lib/AST/ByteCode/Opcodes.td
++++ b/clang/lib/AST/ByteCode/Opcodes.td
+@@ -31,6 +31,7 @@ def Float : Type;
+ def Ptr : Type;
+ def MemberPtr : Type;
+ def FixedPoint : Type;
++def Reflect : Type;
+ 
+ //===----------------------------------------------------------------------===//
+ // Types transferred to the interpreter.
+@@ -68,6 +69,8 @@ def ArgCCI : ArgType { let Name = "const ComparisonCategoryInfo *"; }
+ def ArgValueDecl : ArgType { let Name = "const ValueDecl*"; }
+ def ArgVarDecl : ArgType { let Name = "const VarDecl*"; }
+ def ArgDesc : ArgType { let Name = "const Descriptor *"; }
++def ArgVoidPtr : ArgType { let Name = "const void *"; }
++def ArgReflectionKind : ArgType { let Name = "ReflectionKind"; }
+ def ArgPrimType : ArgType { let Name = "PrimType"; }
+ def ArgEnumDecl : ArgType { let Name = "const EnumDecl *"; }
+ def ArgTypePtr : ArgType { let Name = "const Type *"; }
+@@ -121,7 +124,7 @@ def NonPtrTypeClass : TypeClass {
+ }
+ 
+ def AllTypeClass : TypeClass {
+-  let Types = !listconcat(AluTypeClass.Types, PtrTypeClass.Types, FloatTypeClass.Types);
++  let Types = !listconcat(AluTypeClass.Types, PtrTypeClass.Types, FloatTypeClass.Types, [Reflect]);
+ }
+ 
+ def ComparableTypeClass : TypeClass {
+@@ -368,6 +371,10 @@ def CastMemberPtrDerivedPop : Opcode {
+   let NeedsOpPC = 0;
+ }
+ 
++def ReflectValue : Opcode {
++  let Args = [ArgReflectionKind, ArgVoidPtr];
++}
++
+ def FinishInitPop : SuccessOpcode;
+ def FinishInit : SuccessOpcode;
+ def FinishInitActivate : SuccessOpcode;
+diff --git a/clang/lib/AST/ByteCode/PrimType.cpp b/clang/lib/AST/ByteCode/PrimType.cpp
+index 923233e..0ba95ba 100644
+--- a/clang/lib/AST/ByteCode/PrimType.cpp
++++ b/clang/lib/AST/ByteCode/PrimType.cpp
+@@ -14,6 +14,7 @@
+ #include "IntegralAP.h"
+ #include "MemberPointer.h"
+ #include "Pointer.h"
++#include "Reflect.h"
+ 
+ using namespace clang;
+ using namespace clang::interp;
+diff --git a/clang/lib/AST/ByteCode/PrimType.h b/clang/lib/AST/ByteCode/PrimType.h
+index 8f72594..ce10ebf 100644
+--- a/clang/lib/AST/ByteCode/PrimType.h
++++ b/clang/lib/AST/ByteCode/PrimType.h
+@@ -26,6 +26,7 @@ class Boolean;
+ class Floating;
+ class MemberPointer;
+ class FixedPoint;
++class Reflect;
+ template <bool Signed> class IntegralAP;
+ template <bool Signed> class Char;
+ template <unsigned Bits, bool Signed> class Integral;
+@@ -47,6 +48,7 @@ enum PrimType : uint8_t {
+   PT_Float = 12,
+   PT_Ptr = 13,
+   PT_MemberPtr = 14,
++  PT_Reflect = 15,
+ };
+ 
+ constexpr bool isIntegerOrBoolType(PrimType T) { return T <= PT_Bool; }
+@@ -193,6 +195,9 @@ template <> struct PrimConv<PT_MemberPtr> {
+ template <> struct PrimConv<PT_FixedPoint> {
+   using T = FixedPoint;
+ };
++template <> struct PrimConv<PT_Reflect> {
++  using T = Reflect;
++};
+ 
+ /// Returns the size of a primitive type in bytes.
+ size_t primSize(PrimType Type);
+@@ -238,6 +243,7 @@ static inline bool aligned(const void *P) {
+       TYPE_SWITCH_CASE(PT_Ptr, B)                                              \
+       TYPE_SWITCH_CASE(PT_MemberPtr, B)                                        \
+       TYPE_SWITCH_CASE(PT_FixedPoint, B)                                       \
++      TYPE_SWITCH_CASE(PT_Reflect, B)                                          \
+     }                                                                          \
+   } while (0)
+ 
+diff --git a/clang/lib/AST/ByteCode/Program.cpp b/clang/lib/AST/ByteCode/Program.cpp
+index 378a190..3cc6e42 100644
+--- a/clang/lib/AST/ByteCode/Program.cpp
++++ b/clang/lib/AST/ByteCode/Program.cpp
+@@ -9,6 +9,7 @@
+ #include "Program.h"
+ #include "Char.h"
+ #include "Context.h"
++#include "Reflect.h"
+ #include "Function.h"
+ #include "Integral.h"
+ #include "PrimType.h"
+diff --git a/clang/lib/AST/ByteCode/Program.h b/clang/lib/AST/ByteCode/Program.h
+index b0ef993..764e5ee 100644
+--- a/clang/lib/AST/ByteCode/Program.h
++++ b/clang/lib/AST/ByteCode/Program.h
+@@ -17,6 +17,7 @@
+ #include "Pointer.h"
+ #include "PrimType.h"
+ #include "Record.h"
++#include "Reflect.h"
+ #include "Source.h"
+ #include "llvm/ADT/DenseMap.h"
+ #include "llvm/Support/Allocator.h"
+diff --git a/clang/lib/AST/ByteCode/Reflect.h b/clang/lib/AST/ByteCode/Reflect.h
+new file mode 100644
+index 0000000..4aff15e
+--- /dev/null
++++ b/clang/lib/AST/ByteCode/Reflect.h
+@@ -0,0 +1,62 @@
++//===--- Reflect.h - Reflection type for the constexpr VM -------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_CLANG_AST_INTERP_REFLECT_H
++#define LLVM_CLANG_AST_INTERP_REFLECT_H
++
++#include "clang/AST/APValue.h"
++#include "clang/AST/ComparisonCategories.h"
++#include "clang/AST/Reflection.h"
++#include "llvm/ADT/APSInt.h"
++#include "llvm/Support/MathExtras.h"
++#include "llvm/Support/raw_ostream.h"
++#include <cstddef>
++#include <cstdint>
++
++namespace clang {
++namespace interp {
++
++class Reflect final {
++private:
++  ReflectionKind Kind;
++  const void *Operand;
++
++public:
++  Reflect() : Kind(ReflectionKind::Null), Operand(nullptr) {}
++  Reflect(ReflectionKind Kind, const void *Operand)
++      : Kind(Kind), Operand(Operand) {}
++
++  ReflectionKind getKind() const { return Kind; }
++
++  ComparisonCategoryResult compare(const Reflect &RHS) const {
++    llvm::FoldingSetNodeID LID, RID;
++    APValue(Kind, Operand).Profile(LID);
++    APValue(RHS.Kind, RHS.Operand).Profile(RID);
++
++    if (LID == RID)
++      return ComparisonCategoryResult::Equal;
++    return ComparisonCategoryResult::Unordered;
++  }
++
++  void print(llvm::raw_ostream &OS) const {
++    OS << "Reflect(" << Kind << ", " << Operand << ")";
++  }
++  APValue toAPValue(const ASTContext &Ctx) const {
++    return APValue(Kind, Operand);
++  }
++};
++
++inline llvm::raw_ostream &operator<<(llvm::raw_ostream &OS, const Reflect &R) {
++  R.print(OS);
++  return OS;
++}
++
++} // namespace interp
++} // namespace clang
++
++#endif
+diff --git a/clang/lib/AST/ComputeDependence.cpp b/clang/lib/AST/ComputeDependence.cpp
+index 95cfd19..0c68ebb 100644
+--- a/clang/lib/AST/ComputeDependence.cpp
++++ b/clang/lib/AST/ComputeDependence.cpp
+@@ -9,6 +9,7 @@
+ #include "clang/AST/ComputeDependence.h"
+ #include "clang/AST/Attr.h"
+ #include "clang/AST/DeclCXX.h"
++#include "clang/AST/DeclTemplate.h"
+ #include "clang/AST/DeclarationName.h"
+ #include "clang/AST/DependenceFlags.h"
+ #include "clang/AST/Expr.h"
+@@ -16,6 +17,8 @@
+ #include "clang/AST/ExprConcepts.h"
+ #include "clang/AST/ExprObjC.h"
+ #include "clang/AST/ExprOpenMP.h"
++#include "clang/AST/Reflection.h"
++#include "clang/AST/TypeLoc.h"
+ #include "clang/Basic/ExceptionSpecificationType.h"
+ #include "llvm/ADT/ArrayRef.h"
+ 
+@@ -315,6 +318,28 @@ ExprDependence clang::computeDependence(CXXUuidofExpr *E) {
+   return turnTypeToValueDependence(E->getExprOperand()->getDependence());
+ }
+ 
++ExprDependence clang::computeDependence(CXXReflectExpr *E) {
++  QualType QT = E->getTypeSourceInfo()->getType();
++  ExprDependence D =
++      turnTypeToValueDependence(toExprDependenceAsWritten(QT->getDependence()));
++  if (isTypeAliasAsReflectionName(QT)) {
++    const NamedDecl *Alias;
++    if (const auto *T = dyn_cast<TypedefType>(QT.getTypePtr())) {
++      Alias = T->getDecl();
++    } else {
++      const auto *TST = cast<TemplateSpecializationType>(QT.getTypePtr());
++      Alias = TST->getTemplateName().getAsTemplateDecl();
++      for (const auto &Arg : TST->template_arguments())
++        if (Arg.isDependent())
++          D |= ExprDependence::ValueInstantiation;
++    }
++    // Member aliases depend on their enclosing template specialization.
++    if (Alias->getDeclContext()->isDependentContext())
++      D |= ExprDependence::ValueInstantiation;
++  }
++  return D;
++}
++
+ ExprDependence clang::computeDependence(CXXThisExpr *E) {
+   // 'this' is type-dependent if the class type of the enclosing
+   // member function is dependent (C++ [temp.dep.expr]p2)
+diff --git a/clang/lib/AST/ExprCXX.cpp b/clang/lib/AST/ExprCXX.cpp
+index a1ea919..1606435 100644
+--- a/clang/lib/AST/ExprCXX.cpp
++++ b/clang/lib/AST/ExprCXX.cpp
+@@ -24,6 +24,7 @@
+ #include "clang/AST/Expr.h"
+ #include "clang/AST/LambdaCapture.h"
+ #include "clang/AST/NestedNameSpecifier.h"
++#include "clang/AST/Reflection.h"
+ #include "clang/AST/TemplateBase.h"
+ #include "clang/AST/Type.h"
+ #include "clang/AST/TypeLoc.h"
+@@ -1935,15 +1936,20 @@ TypeTraitExpr *TypeTraitExpr::CreateDeserialized(const ASTContext &C,
+ CXXReflectExpr::CXXReflectExpr(EmptyShell Empty)
+     : Expr(CXXReflectExprClass, Empty) {}
+ 
+-CXXReflectExpr::CXXReflectExpr(SourceLocation CaretCaretLoc,
++CXXReflectExpr::CXXReflectExpr(ASTContext &C, SourceLocation CaretCaretLoc,
+                                const TypeSourceInfo *TSI)
+-    : Expr(CXXReflectExprClass, TSI->getType(), VK_PRValue, OK_Ordinary),
+-      CaretCaretLoc(CaretCaretLoc), Operand(TSI) {}
++    : Expr(CXXReflectExprClass, C.MetaInfoTy, VK_PRValue, OK_Ordinary),
++      CaretCaretLoc(CaretCaretLoc), Kind(ReflectionKind::Type), Operand(TSI) {
++  setDependence(computeDependence(this));
++}
+ 
+ CXXReflectExpr *CXXReflectExpr::Create(ASTContext &C,
+                                        SourceLocation CaretCaretLoc,
+-                                       TypeSourceInfo *TSI) {
+-  return new (C) CXXReflectExpr(CaretCaretLoc, TSI);
++                                       const TypeSourceInfo *TSI,
++                                       const TypeSourceInfo *Normalized) {
++  auto *E = new (C) CXXReflectExpr(C, CaretCaretLoc, TSI);
++  E->Normalized = Normalized;
++  return E;
+ }
+ 
+ CXXReflectExpr *CXXReflectExpr::CreateEmpty(ASTContext &C) {
+diff --git a/clang/lib/AST/ExprConstant.cpp b/clang/lib/AST/ExprConstant.cpp
+index 120af89..6143d68 100644
+--- a/clang/lib/AST/ExprConstant.cpp
++++ b/clang/lib/AST/ExprConstant.cpp
+@@ -48,6 +48,7 @@
+ #include "clang/AST/OSLog.h"
+ #include "clang/AST/OptionalDiagnostic.h"
+ #include "clang/AST/RecordLayout.h"
++#include "clang/AST/Reflection.h"
+ #include "clang/AST/StmtVisitor.h"
+ #include "clang/AST/Type.h"
+ #include "clang/AST/TypeLoc.h"
+@@ -2608,6 +2609,7 @@ static bool HandleConversionToBool(const APValue &Val, bool &Result) {
+   case APValue::Struct:
+   case APValue::Union:
+   case APValue::AddrLabelDiff:
++  case APValue::Reflection:
+     return false;
+   }
+ 
+@@ -7848,7 +7850,8 @@ class APValueToBufferConverter {
+     case APValue::Matrix:
+     case APValue::Union:
+     case APValue::MemberPointer:
+-    case APValue::AddrLabelDiff: {
++    case APValue::AddrLabelDiff:
++    case APValue::Reflection: {
+       Info.FFDiag(BCE->getBeginLoc(),
+                   diag::note_constexpr_bit_cast_unsupported_type)
+           << Ty;
+@@ -11084,6 +11087,78 @@ bool PointerExprEvaluator::VisitCXXNewExpr(const CXXNewExpr *E) {
+ 
+   return true;
+ }
++
++//===----------------------------------------------------------------------===//
++// Reflection expression evaluation
++//===----------------------------------------------------------------------===//
++
++namespace {
++class ReflectionEvaluator : public ExprEvaluatorBase<ReflectionEvaluator> {
++
++  using BaseType = ExprEvaluatorBase<ReflectionEvaluator>;
++
++  APValue &Result;
++
++public:
++  ReflectionEvaluator(EvalInfo &E, APValue &Result)
++      : ExprEvaluatorBaseTy(E), Result(Result) {}
++
++  bool Success(const APValue &V, const Expr *E) {
++    Result = V;
++    return true;
++  }
++
++  bool VisitCXXReflectExpr(const CXXReflectExpr *E);
++  bool ZeroInitialization(const Expr *E);
++};
++
++bool ReflectionEvaluator::VisitCXXReflectExpr(const CXXReflectExpr *E) {
++  switch (E->getKind()) {
++  case ReflectionKind::Null: {
++    assert(false && "null reflection can't be constructed from parsing a "
++                    "reflection operand");
++    return false;
++  }
++  case ReflectionKind::Type: {
++    APValue ReflectionValue(ReflectionKind::Type, E->getOpaqueValue());
++    return Success(ReflectionValue, E);
++  }
++  }
++  assert(false && "unknown or unimplemented reflection entities");
++  return false;
++}
++
++bool ReflectionEvaluator::ZeroInitialization(const Expr *E) {
++  Result = APValue(ReflectionKind::Null, /*Operand=*/nullptr);
++  return true;
++}
++
++} // end anonymous namespace
++
++static bool EvaluateReflection(const Expr *E, APValue &Result, EvalInfo &Info) {
++  assert(E->isPRValue() && E->getType()->isMetaInfoType());
++  return ReflectionEvaluator(Info, Result).Visit(E);
++}
++
++static bool EvaluateReflectionMetafunctionBuiltin(EvalInfo &Info,
++                                                  const CallExpr *E,
++                                                  unsigned BuiltinOp,
++                                                  APValue &Result) {
++  switch (BuiltinOp) {
++  case Builtin::BI__builtin_meta_is_type: {
++    APValue Reflection;
++    if (!EvaluateReflection(E->getArg(0), Reflection, Info))
++      return false;
++    Result = APValue(Info.Ctx.MakeIntValue(
++        Reflection.getReflectionOperandKind() == ReflectionKind::Type,
++        E->getType()));
++    return true;
++  }
++  default:
++    llvm_unreachable("unknown metafunction builtin");
++  }
++}
++
+ //===----------------------------------------------------------------------===//
+ // Member Pointer Evaluation
+ //===----------------------------------------------------------------------===//
+@@ -16153,6 +16228,7 @@ GCCTypeClass EvaluateBuiltinClassifyType(QualType T,
+ #include "clang/Basic/AMDGPUTypes.def"
+ #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) case BuiltinType::Id:
+ #include "clang/Basic/HLSLIntangibleTypes.def"
++    case BuiltinType::MetaInfo:
+       return GCCTypeClass::None;
+ 
+     case BuiltinType::Dependent:
+@@ -16711,6 +16787,13 @@ static bool getBuiltinAlignArguments(const CallExpr *E, EvalInfo &Info,
+ 
+ bool IntExprEvaluator::VisitBuiltinCallExpr(const CallExpr *E,
+                                             unsigned BuiltinOp) {
++  if (Info.Ctx.BuiltinInfo.isReflectionMetafunctionBuiltin(BuiltinOp)) {
++    APValue Result;
++    if (!EvaluateReflectionMetafunctionBuiltin(Info, E, BuiltinOp, Result))
++      return false;
++    return Success(Result, E);
++  }
++
+   auto EvalTestOp = [&](llvm::function_ref<bool(const APInt &, const APInt &)>
+                             Fn) {
+     APValue SourceLHS, SourceRHS;
+@@ -19265,6 +19348,23 @@ EvaluateComparisonBinaryOperator(EvalInfo &Info, const BinaryOperator *E,
+     return Success(CmpResult::Equal, E);
+   }
+ 
++  if (LHSTy->isMetaInfoType() && RHSTy->isMetaInfoType()) {
++    APValue LHSValue, RHSValue;
++    llvm::FoldingSetNodeID LID, RID;
++    if (!Evaluate(LHSValue, Info, E->getLHS()))
++      return false;
++    LHSValue.Profile(LID);
++
++    if (!Evaluate(RHSValue, Info, E->getRHS()))
++      return false;
++    RHSValue.Profile(RID);
++
++    if (LID == RID)
++      return Success(CmpResult::Equal, E);
++    else
++      return Success(CmpResult::Unequal, E);
++  }
++
+   return DoAfter();
+ }
+ 
+@@ -21441,6 +21541,9 @@ static bool Evaluate(APValue &Result, EvalInfo &Info, const Expr *E) {
+   } else if (T->isIntegralOrEnumerationType()) {
+     if (!IntExprEvaluator(Info, Result).Visit(E))
+       return false;
++  } else if (T->isMetaInfoType()) {
++    if (!EvaluateReflection(E, Result, Info))
++      return false;
+   } else if (T->hasPointerRepresentation()) {
+     LValue LV;
+     if (!EvaluatePointer(E, LV, Info))
+diff --git a/clang/lib/AST/ItaniumMangle.cpp b/clang/lib/AST/ItaniumMangle.cpp
+index 172a19f..d9ef3bb 100644
+--- a/clang/lib/AST/ItaniumMangle.cpp
++++ b/clang/lib/AST/ItaniumMangle.cpp
+@@ -575,6 +575,7 @@ private:
+   void mangleFloatLiteral(QualType T, const llvm::APFloat &V);
+   void mangleFixedPointLiteral();
+   void mangleNullPointer(QualType T);
++  void mangleReflection(ReflectionKind Kind, const void *OpaqueOperand);
+ 
+   void mangleMemberExprBase(const Expr *base, bool isArrow);
+   void mangleMemberExpr(const Expr *base, bool isArrow,
+@@ -1273,6 +1274,68 @@ void CXXNameMangler::mangleNullPointer(QualType T) {
+   Out << "0E";
+ }
+ 
++void CXXNameMangler::mangleReflection(ReflectionKind Kind,
++                                      const void *OpaqueOperand) {
++  // https://github.com/itanium-cxx-abi/cxx-abi/issues/208
++  // TODO(Reflection): add support for remaining items in the grammar below
++
++  // <reflection> ::= nu                                 # null reflection
++  //              ::= vl <expression>                    # value
++  //              ::= ob <expression>                    # object
++  //              ::= vr <variable name>                 # variable
++  //              ::= sb <sb name>                       # structured binding
++  //              ::= fn <function encoding>             # function
++  //              ::= pa [ <nonnegative number> ] _ <encoding>  # function
++  //                                                              parameter
++  //              ::= en <prefix> <unqualified-name>     # enumerator
++  //              ::= an [ <nonnegative number> ] _      # annotation
++  //              ::= ta <alias prefix>                  # type alias
++  //              ::= ty <type>                          # type
++  //              ::= dm <prefix> <unqualified-name>     # non-static data
++  //                                                       member
++  //              ::= un <prefix> [ <nonnegative number> ] _ # unnamed bit-field
++  //              ::= ct [ <prefix> ] <unqualified-name> # class template
++  //              ::= ft [ <prefix> ] <unqualified-name> # function template
++  //              ::= vt [ <prefix> ] <unqualified-name> # variable template
++  //              ::= at [ <prefix> ] <unqualified-name> # alias template
++  //              ::= co [ <prefix> ] <unqualified-name> # concept
++  //              ::= na [ <prefix> ] <unqualified-name> # namespace alias
++  //              ::= ns [ <prefix> ] <unqualified-name> # namespace
++  //              ::= ng                                 # ^^::
++  //              ::= ba [ <nonnegative number> ] _ <type> # direct base class
++  //                                                         relationship
++  //              ::= ds <type> _ [ <unqualified-name> ] _
++  //                  [ <alignment number> ] _ [ <bit-width number> ] _
++  //                  [ n ]                              # data member
++  //                  description
++
++  Out << "LDm";
++  switch (Kind) {
++  case ReflectionKind::Null:
++    Out << "nu";
++    break;
++  case ReflectionKind::Type: {
++    const auto *TSI = static_cast<const TypeSourceInfo *>(OpaqueOperand);
++    QualType QT = TSI->getType();
++
++    if (isTypeAliasAsReflectionName(QT)) {
++      Out << "ta";
++      if (const auto *TDT = dyn_cast<TypedefType>(QT.getTypePtr())) {
++        mangleName(TDT->getDecl()->getCanonicalDecl());
++      } else {
++        mangleType(cast<TemplateSpecializationType>(QT.getTypePtr()));
++      }
++      break;
++    }
++
++    Out << "ty";
++    mangleType(QT);
++    break;
++  }
++  }
++  Out << 'E';
++}
++
+ void CXXNameMangler::mangleNumber(const llvm::APSInt &Value) {
+   if (Value.isSigned() && Value.isNegative()) {
+     Out << 'n';
+@@ -3148,10 +3211,12 @@ void CXXNameMangler::mangleType(const BuiltinType *T) {
+   // UNSUPPORTED:    ::= De # IEEE 754r decimal floating point (128 bits)
+   // UNSUPPORTED:    ::= Df # IEEE 754r decimal floating point (32 bits)
+   //                 ::= Dh # IEEE 754r half-precision floating point (16 bits)
+-  //                 ::= DF <number> _ # ISO/IEC TS 18661 binary floating point type _FloatN (N bits);
++  //                 ::= DF <number> _ # ISO/IEC TS 18661 binary floating point
++  //                 type _FloatN (N bits);
+   //                 ::= Di # char32_t
+   //                 ::= Ds # char16_t
+   //                 ::= Dn # std::nullptr_t (i.e., decltype(nullptr))
++  //                 ::= Dm # std::meta::info (i.e., decltype(^^int))
+   //                 ::= [DS] DA  # N1169 fixed-point [_Sat] T _Accum
+   //                 ::= [DS] DR  # N1169 fixed-point [_Sat] T _Fract
+   //                 ::= u <source-name>    # vendor extended type
+@@ -3420,6 +3485,10 @@ void CXXNameMangler::mangleType(const BuiltinType *T) {
+     Out << TI->getIbm128Mangling();
+     break;
+   }
++  case BuiltinType::MetaInfo:
++    // https://github.com/itanium-cxx-abi/cxx-abi/issues/208
++    Out << "Dm";
++    break;
+   case BuiltinType::NullPtr:
+     Out << "Dn";
+     break;
+@@ -4936,6 +5005,7 @@ void CXXNameMangler::mangleExpression(const Expr *E, unsigned Arity,
+   //                ::= L <pointer type> 0 E         # null pointer template argument
+   //                ::= L <type> <real-part float> _ <imag-part float> E    # complex floating point literal (C99); not used by clang
+   //                ::= L <mangled-name> E           # external name
++  //                ::= LDm <reflection> E           # C++26 reflection value
+   // clang-format on
+   QualType ImplicitlyConvertedToType;
+ 
+@@ -5010,13 +5080,21 @@ recurse:
+   case Expr::CXXExpansionSelectExprClass:
+     llvm_unreachable("unexpected statement kind");
+ 
+-  case Expr::ConstantExprClass:
+-    E = cast<ConstantExpr>(E)->getSubExpr();
++  case Expr::ConstantExprClass: {
++    const auto *CE = cast<ConstantExpr>(E);
++    if (CE->getResultAPValueKind() == APValue::Reflection) {
++      APValue Value = CE->getAPValueResult();
++      mangleReflection(Value.getReflectionOperandKind(),
++                       Value.getReflectionOpaqueOperand());
++      break;
++    }
++    E = CE->getSubExpr();
+     goto recurse;
++  }
+ 
+   case Expr::CXXReflectExprClass: {
+-    // TODO(Reflection): implement this after introducing std::meta::info
+-    assert(false && "unimplemented");
++    const CXXReflectExpr *RE = cast<CXXReflectExpr>(E);
++    mangleReflection(RE->getKind(), RE->getOpaqueValue());
+     break;
+   }
+ 
+@@ -6554,6 +6632,9 @@ static bool isZeroInitialized(QualType T, const APValue &V) {
+ 
+   case APValue::MemberPointer:
+     return !V.getMemberPointerDecl();
++
++  case APValue::Reflection:
++    return !V.getReflectionOpaqueOperand();
+   }
+ 
+   llvm_unreachable("Unhandled APValue::ValueKind enum");
+@@ -6950,6 +7031,12 @@ void CXXNameMangler::mangleValueInTemplateArg(QualType T, const APValue &V,
+     break;
+   }
+ 
++  case APValue::Reflection: {
++    mangleReflection(V.getReflectionOperandKind(),
++                     V.getReflectionOpaqueOperand());
++    break;
++  }
++
+   case APValue::MemberPointer:
+     // Proposed in https://github.com/itanium-cxx-abi/cxx-abi/issues/47.
+     if (!V.getMemberPointerDecl()) {
+diff --git a/clang/lib/AST/MicrosoftMangle.cpp b/clang/lib/AST/MicrosoftMangle.cpp
+index 59732ff..06abe01 100644
+--- a/clang/lib/AST/MicrosoftMangle.cpp
++++ b/clang/lib/AST/MicrosoftMangle.cpp
+@@ -2168,6 +2168,11 @@ void MicrosoftCXXNameMangler::mangleTemplateArgValue(QualType T,
+     Error("template argument (value type: fixed point)");
+     return;
+   }
++
++  case APValue::Reflection: {
++    Error("template argument (value type: reflection)");
++    return;
++  }
+   }
+ }
+ 
+diff --git a/clang/lib/AST/NSAPI.cpp b/clang/lib/AST/NSAPI.cpp
+index 17f5ee5..70d56c9 100644
+--- a/clang/lib/AST/NSAPI.cpp
++++ b/clang/lib/AST/NSAPI.cpp
+@@ -471,6 +471,7 @@ NSAPI::getNSNumberFactoryMethodKind(QualType T) const {
+   case BuiltinType::OMPArrayShaping:
+   case BuiltinType::OMPIterator:
+   case BuiltinType::BFloat16:
++  case BuiltinType::MetaInfo:
+     break;
+   }
+ 
+diff --git a/clang/lib/AST/StmtPrinter.cpp b/clang/lib/AST/StmtPrinter.cpp
+index 9a97d52..c87b2c0 100644
+--- a/clang/lib/AST/StmtPrinter.cpp
++++ b/clang/lib/AST/StmtPrinter.cpp
+@@ -2635,8 +2635,9 @@ void StmtPrinter::VisitCXXUnresolvedConstructExpr(
+ }
+ 
+ void StmtPrinter::VisitCXXReflectExpr(CXXReflectExpr *S) {
+-  // TODO(Reflection): Implement this.
+-  assert(false && "not implemented yet");
++  OS << "^^";
++  const auto *Value = static_cast<const TypeSourceInfo *>(S->getOpaqueValue());
++  Value->getType().print(OS, Policy);
+ }
+ 
+ void StmtPrinter::VisitCXXDependentScopeMemberExpr(
+diff --git a/clang/lib/AST/StmtProfile.cpp b/clang/lib/AST/StmtProfile.cpp
+index fdefb6d..e704702 100644
+--- a/clang/lib/AST/StmtProfile.cpp
++++ b/clang/lib/AST/StmtProfile.cpp
+@@ -81,6 +81,7 @@ namespace {
+ 
+     /// Visit a single template argument.
+     void VisitTemplateArgument(const TemplateArgument &Arg);
++    void VisitReflection(ReflectionKind Kind, const void *Operand);
+   };
+ 
+   class StmtProfilerWithPointers : public StmtProfiler {
+@@ -1426,6 +1427,15 @@ void StmtProfiler::VisitExpr(const Expr *S) {
+ }
+ 
+ void StmtProfiler::VisitConstantExpr(const ConstantExpr *S) {
++  if (S->getResultAPValueKind() == APValue::Reflection) {
++    // Substituted reflections have an opaque placeholder subexpression;
++    // profile the reflection instead.
++    HandleStmtClass(Stmt::CXXReflectExprClass);
++    APValue Value = S->getAPValueResult();
++    VisitReflection(Value.getReflectionOperandKind(),
++                    Value.getReflectionOpaqueOperand());
++    return;
++  }
+   // Profile exactly as the sub-expression.
+   Visit(S->getSubExpr());
+ }
+@@ -2237,8 +2247,38 @@ StmtProfiler::VisitLambdaExpr(const LambdaExpr *S) {
+ }
+ 
+ void StmtProfiler::VisitCXXReflectExpr(const CXXReflectExpr *E) {
+-  // TODO(Reflection): Implement this.
+-  assert(false && "not implemented yet");
++  VisitExpr(E);
++  VisitReflection(E->getKind(), E->getOpaqueValue());
++}
++
++void StmtProfiler::VisitReflection(ReflectionKind Kind, const void *Operand) {
++  ID.AddInteger(static_cast<int>(Kind));
++  switch (Kind) {
++  case ReflectionKind::Null:
++    return;
++  case ReflectionKind::Type: {
++    QualType QT = static_cast<const TypeSourceInfo *>(Operand)->getType();
++    if (isTypeAliasAsReflectionName(QT)) {
++      ID.AddBoolean(true);
++      if (const auto *TDT = dyn_cast<TypedefType>(QT.getTypePtr())) {
++        VisitDecl(TDT->getDecl()->getCanonicalDecl());
++      } else {
++        const auto *TST = cast<TemplateSpecializationType>(QT.getTypePtr());
++        auto *TD = cast<TypeAliasTemplateDecl>(
++            TST->getTemplateName().getAsTemplateDecl()->getCanonicalDecl());
++        VisitDecl(TD);
++        ID.AddInteger(TST->template_arguments().size());
++        for (const auto &Arg : TST->template_arguments())
++          VisitTemplateArgument(Arg);
++      }
++      return;
++    }
++    ID.AddBoolean(false);
++    VisitType(QT);
++    return;
++  }
++  }
++  assert(false && "unknown or unimplemented reflection entities");
+ }
+ 
+ void
+diff --git a/clang/lib/AST/TextNodeDumper.cpp b/clang/lib/AST/TextNodeDumper.cpp
+index 9799c86..acb39a2 100644
+--- a/clang/lib/AST/TextNodeDumper.cpp
++++ b/clang/lib/AST/TextNodeDumper.cpp
+@@ -616,6 +616,7 @@ static bool isSimpleAPValue(const APValue &Value) {
+   case APValue::LValue:
+   case APValue::MemberPointer:
+   case APValue::AddrLabelDiff:
++  case APValue::Reflection:
+     return true;
+   case APValue::Vector:
+   case APValue::Array:
+@@ -869,6 +870,21 @@ void TextNodeDumper::Visit(const APValue &Value, QualType Ty) {
+     OS << " - ";
+     OS << "&&" << Value.getAddrLabelDiffRHS()->getLabel()->getName();
+     return;
++  case APValue::Reflection:
++    OS << "Reflection ";
++    switch (Value.getReflectionOperandKind()) {
++    case ReflectionKind::Null:
++      OS << "std::meta::info{}";
++      break;
++    case ReflectionKind::Type: {
++      OS << "^^";
++      const TypeSourceInfo *TSI = static_cast<const TypeSourceInfo *>(
++          Value.getReflectionOpaqueOperand());
++      TSI->getType().print(OS, PrintPolicy);
++      break;
++    }
++    }
++    return;
+   }
+   llvm_unreachable("Unknown APValue kind!");
+ }
+diff --git a/clang/lib/AST/Type.cpp b/clang/lib/AST/Type.cpp
+index 42d1487..a60eea3 100644
+--- a/clang/lib/AST/Type.cpp
++++ b/clang/lib/AST/Type.cpp
+@@ -25,6 +25,7 @@
+ #include "clang/AST/Expr.h"
+ #include "clang/AST/NestedNameSpecifier.h"
+ #include "clang/AST/PrettyPrinter.h"
++#include "clang/AST/Reflection.h"
+ #include "clang/AST/TemplateBase.h"
+ #include "clang/AST/TemplateName.h"
+ #include "clang/AST/TypeVisitor.h"
+@@ -54,6 +55,20 @@
+ 
+ using namespace clang;
+ 
++bool clang::isTypeAliasAsReflectionName(QualType QT) {
++  // Look only at the written type: decltype, typeof and substituted template
++  // parameters represent types even when they desugar to an alias.
++  if (QT.hasLocalQualifiers())
++    return false;
++  if (const auto *T = dyn_cast<TypedefType>(QT.getTypePtr()))
++    return T->getKeyword() == ElaboratedTypeKeyword::None;
++  if (const auto *T = dyn_cast<TemplateSpecializationType>(QT.getTypePtr()))
++    return T->getKeyword() == ElaboratedTypeKeyword::None &&
++           isa_and_nonnull<TypeAliasTemplateDecl>(
++               T->getTemplateName().getAsTemplateDecl(/*IgnoreDeduced=*/true));
++  return false;
++}
++
+ bool Qualifiers::isStrictSupersetOf(Qualifiers Other) const {
+   return (*this != Other) &&
+          // CVR qualifiers superset
+@@ -3171,6 +3186,13 @@ bool Type::isLiteralType(const ASTContext &Ctx) const {
+     return true;
+   }
+ 
++  // C++26 [basic.types]p9:
++  // -- std::meta::info is a scalar type
++  // C++26 [basic.types]p10:
++  // -- a scalar type is a literal type
++  if (isMetaInfoType())
++    return true;
++
+   // We treat _Atomic T as a literal type if T is a literal type.
+   if (const auto *AT = BaseTy->getAs<AtomicType>())
+     return AT->getValueType()->isLiteralType(Ctx);
+@@ -3546,6 +3568,8 @@ StringRef BuiltinType::getName(const PrintingPolicy &Policy) const {
+     return "unsigned _Accum";
+   case ULongAccum:
+     return "unsigned long _Accum";
++  case BuiltinType::MetaInfo:
++    return "std::meta::info";
+   case BuiltinType::ShortFract:
+     return "short _Fract";
+   case BuiltinType::Fract:
+@@ -5260,6 +5284,7 @@ bool Type::canHaveNullability(bool ResultIfUnknown) const {
+ #include "clang/Basic/HLSLIntangibleTypes.def"
+     case BuiltinType::BuiltinFn:
+     case BuiltinType::NullPtr:
++    case BuiltinType::MetaInfo:
+     case BuiltinType::IncompleteMatrixIdx:
+     case BuiltinType::ArraySection:
+     case BuiltinType::OMPArrayShaping:
+diff --git a/clang/lib/AST/TypeLoc.cpp b/clang/lib/AST/TypeLoc.cpp
+index 7e72a85..e8c018e 100644
+--- a/clang/lib/AST/TypeLoc.cpp
++++ b/clang/lib/AST/TypeLoc.cpp
+@@ -426,6 +426,7 @@ TypeSpecifierType BuiltinTypeLoc::getWrittenTypeSpec() const {
+   case BuiltinType::ArraySection:
+   case BuiltinType::OMPArrayShaping:
+   case BuiltinType::OMPIterator:
++  case BuiltinType::MetaInfo:
+     return TST_unspecified;
+   }
+ 
+diff --git a/clang/lib/Basic/Builtins.cpp b/clang/lib/Basic/Builtins.cpp
+index 06fba04..493476c 100644
+--- a/clang/lib/Basic/Builtins.cpp
++++ b/clang/lib/Basic/Builtins.cpp
+@@ -211,6 +211,9 @@ static bool builtinIsSupported(const llvm::StringTable &Strings,
+   /* C2y unsupported */
+   if (!LangOpts.C2y && BuiltinInfo.Langs == C2Y_LANG)
+     return false;
++  /* Reflection unsupported */
++  if (!LangOpts.Reflection && (BuiltinInfo.Langs & REFLECTION_LANG))
++    return false;
+   return true;
+ }
+ 
+diff --git a/clang/lib/Basic/Module.cpp b/clang/lib/Basic/Module.cpp
+index 3e2f66f..f099a94 100644
+--- a/clang/lib/Basic/Module.cpp
++++ b/clang/lib/Basic/Module.cpp
+@@ -115,6 +115,7 @@ static bool hasFeature(StringRef Feature, const LangOptions &LangOpts,
+                         .Case("objc", LangOpts.ObjC)
+                         .Case("objc_arc", LangOpts.ObjCAutoRefCount)
+                         .Case("opencl", LangOpts.OpenCL)
++                        .Case("reflection", LangOpts.Reflection)
+                         .Case("tls", Target.isTLSSupported())
+                         .Case("zvector", LangOpts.ZVector)
+                         .Default(Target.hasFeature(Feature) ||
+diff --git a/clang/lib/CodeGen/CGDebugInfo.cpp b/clang/lib/CodeGen/CGDebugInfo.cpp
+index 7421733..42ad467 100644
+--- a/clang/lib/CodeGen/CGDebugInfo.cpp
++++ b/clang/lib/CodeGen/CGDebugInfo.cpp
+@@ -1216,6 +1216,8 @@ llvm::DIType *CGDebugInfo::CreateType(const BuiltinType *BT) {
+   case BuiltinType::SatULongFract:
+     Encoding = llvm::dwarf::DW_ATE_unsigned_fixed;
+     break;
++  case BuiltinType::MetaInfo:
++    llvm_unreachable("std::meta::info is consteval-only type");
+   }
+ 
+   BTName = BT->getName(CGM.getLangOpts());
+diff --git a/clang/lib/CodeGen/CGExprConstant.cpp b/clang/lib/CodeGen/CGExprConstant.cpp
+index 27b7423..9c01739 100644
+--- a/clang/lib/CodeGen/CGExprConstant.cpp
++++ b/clang/lib/CodeGen/CGExprConstant.cpp
+@@ -2726,6 +2726,8 @@ ConstantEmitter::tryEmitPrivate(const APValue &Value, QualType DestType,
+   }
+   case APValue::MemberPointer:
+     return CGM.getCXXABI().EmitMemberPointer(Value, DestType);
++  case APValue::Reflection:
++    llvm_unreachable("std::meta::info is consteval-only type");
+   }
+   llvm_unreachable("Unknown APValue kind");
+ }
+diff --git a/clang/lib/CodeGen/CodeGenModule.cpp b/clang/lib/CodeGen/CodeGenModule.cpp
+index a910e5e..c097330 100644
+--- a/clang/lib/CodeGen/CodeGenModule.cpp
++++ b/clang/lib/CodeGen/CodeGenModule.cpp
+@@ -6401,6 +6401,9 @@ void CodeGenModule::EmitGlobalVarDefinition(const VarDecl *D,
+   if (getLangOpts().OpenCL && ASTTy->isSamplerT())
+     return;
+ 
++  if (ASTTy->isMetaInfoType())
++    return;
++
+   // HLSL default buffer constants will be emitted during HLSLBufferDecl codegen
+   if (getLangOpts().HLSL &&
+       D->getType().getAddressSpace() == LangAS::hlsl_constant)
+diff --git a/clang/lib/CodeGen/CodeGenTypes.cpp b/clang/lib/CodeGen/CodeGenTypes.cpp
+index 55fe216..f559ac7 100644
+--- a/clang/lib/CodeGen/CodeGenTypes.cpp
++++ b/clang/lib/CodeGen/CodeGenTypes.cpp
+@@ -487,6 +487,13 @@ llvm::Type *CodeGenTypes::ConvertType(QualType T) {
+       ResultType = llvm::PointerType::getUnqual(getLLVMContext());
+       break;
+ 
++    case BuiltinType::MetaInfo:
++      // FIXME(Reflection): once consteval-only types are supported,
++      // make this an llvm_unreachable instead because reflection
++      // should not reach here
++      ResultType = llvm::IntegerType::get(getLLVMContext(), 64);
++      break;
++
+     case BuiltinType::UInt128:
+     case BuiltinType::Int128:
+       ResultType = llvm::IntegerType::get(getLLVMContext(), 128);
+diff --git a/clang/lib/CodeGen/ItaniumCXXABI.cpp b/clang/lib/CodeGen/ItaniumCXXABI.cpp
+index 2f43eb6..bab60fd 100644
+--- a/clang/lib/CodeGen/ItaniumCXXABI.cpp
++++ b/clang/lib/CodeGen/ItaniumCXXABI.cpp
+@@ -3814,6 +3814,7 @@ static bool TypeInfoIsInStandardLibrary(const BuiltinType *Ty) {
+     case BuiltinType::SatUFract:
+     case BuiltinType::SatULongFract:
+     case BuiltinType::BFloat16:
++    case BuiltinType::MetaInfo:
+       return false;
+ 
+     case BuiltinType::Dependent:
+diff --git a/clang/lib/CodeGen/QualTypeMapper.cpp b/clang/lib/CodeGen/QualTypeMapper.cpp
+index 31d9250..f41e1fa 100644
+--- a/clang/lib/CodeGen/QualTypeMapper.cpp
++++ b/clang/lib/CodeGen/QualTypeMapper.cpp
+@@ -156,6 +156,9 @@ QualTypeMapper::convertBuiltinType(const BuiltinType *BT) {
+     return Builder.getIntegerType(1, getTypeAlign(QT), /*Signed=*/false,
+                                   /*IsBitInt=*/false);
+ 
++  case BuiltinType::MetaInfo:
++    llvm::reportFatalInternalError("std::meta::info is consteval-only type");
++
+   case BuiltinType::Char_S:
+   case BuiltinType::Char_U:
+   case BuiltinType::SChar:
+diff --git a/clang/lib/Driver/ToolChains/Clang.cpp b/clang/lib/Driver/ToolChains/Clang.cpp
+index db7893c..5677255 100644
+--- a/clang/lib/Driver/ToolChains/Clang.cpp
++++ b/clang/lib/Driver/ToolChains/Clang.cpp
+@@ -1154,6 +1154,14 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
+ 
+   // Add C++ include arguments, if needed.
+   if (types::isCXX(Inputs[0].getType())) {
++    if (Args.hasFlag(options::OPT_freflection, options::OPT_fno_reflection, false) &&
++        !Args.hasArg(options::OPT_nostdinc, options::OPT_nobuiltininc)) {
++      SmallString<128> ResourceDirInclude(D.ResourceDir);
++      llvm::sys::path::append(ResourceDirInclude, "include", "cxx");
++      CmdArgs.push_back("-internal-isystem");
++      CmdArgs.push_back(Args.MakeArgString(ResourceDirInclude));
++    }
++
+     bool HasStdlibxxIsystem = Args.hasArg(options::OPT_stdlibxx_isystem);
+     forAllAssociatedToolChains(
+         C, JA, getToolChain(),
+@@ -6815,6 +6823,8 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
+   Args.AddLastArg(CmdArgs, options::OPT_fconstexpr_steps_EQ);
+ 
+   Args.AddLastArg(CmdArgs, options::OPT_fexperimental_library);
++  if (Args.hasFlag(options::OPT_freflection, options::OPT_fno_reflection, false))
++    CmdArgs.push_back("-freflection");
+ 
+   if (CLANG_USE_EXPERIMENTAL_CONST_INTERP) {
+     Args.ClaimAllArgs(options::OPT_fexperimental_new_constant_interpreter);
+diff --git a/clang/lib/Frontend/InitPreprocessor.cpp b/clang/lib/Frontend/InitPreprocessor.cpp
+index 65b065d..aaef90b 100644
+--- a/clang/lib/Frontend/InitPreprocessor.cpp
++++ b/clang/lib/Frontend/InitPreprocessor.cpp
+@@ -766,6 +766,10 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
+   Builder.defineMacro("__cpp_variadic_friend", "202403L");
+   Builder.defineMacro("__cpp_trivial_relocatability", "202502L");
+ 
++  // C++26 reflection.
++  if (LangOpts.Reflection)
++    Builder.defineMacro("__CLANG_CXX_REFLECTION__");
++
+   if (LangOpts.Char8)
+     Builder.defineMacro("__cpp_char8_t", "202207L");
+   Builder.defineMacro("__cpp_impl_destroying_delete", "201806L");
+diff --git a/clang/lib/Headers/CMakeLists.txt b/clang/lib/Headers/CMakeLists.txt
+index b1d1832..ef6adf0 100644
+--- a/clang/lib/Headers/CMakeLists.txt
++++ b/clang/lib/Headers/CMakeLists.txt
+@@ -347,6 +347,11 @@ set(files
+   ${utility_files}
+   )
+ 
++set(cxx_files
++  cxx/meta
++  cxx/module.modulemap
++)
++
+ set(cuda_wrapper_files
+   cuda_wrappers/algorithm
+   cuda_wrappers/cmath
+@@ -468,7 +473,7 @@ endfunction(clang_generate_header)
+ 
+ 
+ # Copy header files from the source directory to the build directory
+-foreach( f ${files} ${cuda_wrapper_files} ${cuda_wrapper_bits_files}
++foreach( f ${files} ${cxx_files} ${cuda_wrapper_files} ${cuda_wrapper_bits_files}
+            ${cuda_wrapper_utility_files} ${ppc_wrapper_files} ${openmp_wrapper_files}
+            ${zos_wrapper_files} ${hlsl_files} ${llvm_libc_wrapper_files}
+            ${llvm_offload_wrapper_files})
+@@ -584,7 +589,7 @@ add_dependencies("clang-resource-headers"
+                  "utility-resource-headers")
+ 
+ # Core/common headers
+-add_header_target("core-resource-headers" ${core_files})
++add_header_target("core-resource-headers" "${core_files};${cxx_files}")
+ add_header_target("arm-common-resource-headers" "${arm_common_files};${arm_common_generated_files}")
+ 
+ # Architecture/platform specific targets
+@@ -627,6 +632,11 @@ install(
+   DESTINATION ${header_install_dir}
+   COMPONENT clang-resource-headers)
+ 
++install(
++  FILES ${cxx_files}
++  DESTINATION ${header_install_dir}/cxx
++  COMPONENT clang-resource-headers)
++
+ install(
+   FILES ${cuda_wrapper_files}
+   DESTINATION ${header_install_dir}/cuda_wrappers
+@@ -693,6 +703,12 @@ install(
+   EXCLUDE_FROM_ALL
+   COMPONENT aarch64-resource-headers)
+ 
++install(
++  FILES ${cxx_files}
++  DESTINATION ${header_install_dir}/cxx
++  EXCLUDE_FROM_ALL
++  COMPONENT core-resource-headers)
++
+ install(
+   FILES ${cuda_wrapper_files}
+   DESTINATION ${header_install_dir}/cuda_wrappers
+diff --git a/clang/lib/Headers/cxx/meta b/clang/lib/Headers/cxx/meta
+new file mode 100644
+index 0000000..2018642
+--- /dev/null
++++ b/clang/lib/Headers/cxx/meta
+@@ -0,0 +1,37 @@
++/*===---- meta - header for reflection metafunctions -----------------------===
++ *
++ * Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++ * See https://llvm.org/LICENSE.txt for license information.
++ * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++ *
++ *===-----------------------------------------------------------------------===
++ */
++
++#ifndef __CLANG_META
++#define __CLANG_META
++
++#if !defined(__clang__)
++#error "this <meta> header is part of Clang and can only be used when compiling with Clang"
++#elif !defined(__cplusplus)
++#error "<meta> is only available in C++ mode"
++#elif !defined(__CLANG_CXX_REFLECTION__)
++#error "<meta> is only available when -freflection is enabled"
++#else
++
++
++namespace std {
++namespace meta {
++
++using info = decltype(^^int);
++
++/// \return \c true if \p __r represents an entity whose underlying entity is a type; \c false otherwise.
++consteval bool is_type(info __r) {
++    return __builtin_meta_is_type(__r);
++}
++
++} // namespace meta
++} // namespace std
++
++#endif
++
++#endif // __CLANG_META
+diff --git a/clang/lib/Headers/cxx/module.modulemap b/clang/lib/Headers/cxx/module.modulemap
+new file mode 100644
+index 0000000..bfae793
+--- /dev/null
++++ b/clang/lib/Headers/cxx/module.modulemap
+@@ -0,0 +1,14 @@
++/*===---- module.modulemap - C++ builtin headers module map ----------------===
++ *
++ * Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++ * See https://llvm.org/LICENSE.txt for license information.
++ * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++ *
++ *===-----------------------------------------------------------------------===
++ */
++
++module _Builtin_meta [system] {
++  requires reflection
++  header "meta"
++  export *
++}
+diff --git a/clang/lib/Parse/ParseReflect.cpp b/clang/lib/Parse/ParseReflect.cpp
+index b3914a3..ce110f3 100644
+--- a/clang/lib/Parse/ParseReflect.cpp
++++ b/clang/lib/Parse/ParseReflect.cpp
+@@ -20,33 +20,34 @@ ExprResult Parser::ParseCXXReflectExpression() {
+   // TODO(reflection) : support parsing for global namespace,
+   // reflection-name, id-expression and remaining supports for
+   // type-id (placeholder type, alias template, etc.)
+-  EnterExpressionEvaluationContext Unevaluated(
+-      Actions, Sema::ExpressionEvaluationContext::Unevaluated);
+   assert(Tok.is(tok::caretcaret));
+   SourceLocation CaretCaretLoc = ConsumeToken();
+   SourceLocation OperandLoc = Tok.getLocation();
+ 
+-  if (isCXXTypeId(TentativeCXXTypeIdContext::AsReflectionOperand)) {
+-    TypeResult TR = ParseTypeName(/*TypeOf=*/nullptr);
+-    if (TR.isInvalid())
+-      return ExprError();
++  TypeSourceInfo *TSI = nullptr;
++  {
++    // The operand is unevaluated, but not the reflect-expression itself.
++    EnterExpressionEvaluationContext Unevaluated(
++        Actions, Sema::ExpressionEvaluationContext::Unevaluated);
+ 
+-    TypeSourceInfo *TSI = nullptr;
+-    QualType QT = Actions.GetTypeFromParser(TR.get(), &TSI);
++    if (isCXXTypeId(TentativeCXXTypeIdContext::AsReflectionOperand)) {
++      TypeResult TR = ParseTypeName(/*TypeOf=*/nullptr);
++      if (TR.isInvalid())
++        return ExprError();
+ 
+-    if (QT.isNull())
+-      return ExprError();
++      QualType QT = Actions.GetTypeFromParser(TR.get(), &TSI);
+ 
+-    if (!TSI)
+-      TSI = Actions.getASTContext().getTrivialTypeSourceInfo(QT, OperandLoc);
++      if (QT.isNull())
++        return ExprError();
+ 
+-    QT = QT.getCanonicalType().getUnqualifiedType();
+-    if (TSI && QT.getTypePtr()->isBuiltinType()) {
+-      // Only supports builtin types for now
+-      return Actions.ActOnCXXReflectExpr(CaretCaretLoc, TSI);
++      if (!TSI)
++        TSI = Actions.getASTContext().getTrivialTypeSourceInfo(QT, OperandLoc);
+     }
+   }
+ 
+-  Diag(OperandLoc, diag::err_cannot_reflect_operand);
+-  return ExprError();
++  if (!TSI) {
++    Diag(OperandLoc, diag::err_cannot_reflect_operand);
++    return ExprError();
++  }
++  return Actions.ActOnCXXReflectExpr(CaretCaretLoc, TSI);
+ }
+diff --git a/clang/lib/Sema/SemaExpr.cpp b/clang/lib/Sema/SemaExpr.cpp
+index 5d4c5ff..b788701 100644
+--- a/clang/lib/Sema/SemaExpr.cpp
++++ b/clang/lib/Sema/SemaExpr.cpp
+@@ -13006,6 +13006,13 @@ QualType Sema::CheckCompareOperands(ExprResult &LHS, ExprResult &RHS,
+         *CCT, Loc, ComparisonCategoryUsage::OperatorInExpression);
+   };
+ 
++  if (LHSType->isMetaInfoType() && RHSType->isMetaInfoType()) {
++    if (!BinaryOperator::isEqualityOp(Opc)) {
++      return InvalidOperands(Loc, LHS, RHS);
++    }
++    return computeResultTy();
++  }
++
+   if (!IsOrdered && LHSIsNull != RHSIsNull) {
+     bool IsEquality = Opc == BO_EQ;
+     if (RHSIsNull)
+@@ -16359,7 +16366,11 @@ ExprResult Sema::CreateBuiltinUnaryOp(SourceLocation OpLoc,
+                          << resultType << Input.get()->getSourceRange());
+       }
+ 
+-      if (resultType->isScalarType() && !isScopedEnumerationType(resultType)) {
++      if (resultType->isScalarType() && !isScopedEnumerationType(resultType) &&
++          !resultType->isMetaInfoType()) {
++        // Before C++26, scalar types are contextually converted to bool,
++        // std::meta::info is a scalar type but not an arithmetic type.
++
+         // C99 6.5.3.3p1: ok, fallthrough;
+         if (Context.getLangOpts().CPlusPlus) {
+           // C++03 [expr.unary.op]p8, C++0x [expr.unary.op]p9:
+@@ -18276,7 +18287,65 @@ ExprResult Sema::ActOnCXXReflectExpr(SourceLocation CaretCaretLoc,
+ 
+ ExprResult Sema::BuildCXXReflectExpr(SourceLocation CaretCaretLoc,
+                                      TypeSourceInfo *TSI) {
+-  return CXXReflectExpr::Create(Context, CaretCaretLoc, TSI);
++  QualType QT = TSI->getType();
++  SourceLocation TypeLoc = TSI->getTypeLoc().getBeginLoc();
++
++  // Don't bother supporting VLAs here.
++  if (QT->isVariablyModifiedType()) {
++    Diag(TypeLoc, diag::err_reflect_variably_modified_type) << QT;
++    return ExprError();
++  }
++
++  // Canonicalize template arguments of alias template specializations.
++  //
++  // A parsed TST retains template arguments as written. Rebuild it with the
++  // canonical template declaration and normalized arguments so equivalent
++  // alias specializations have the same reflection identity.
++  TypeSourceInfo *Normalized = nullptr;
++  if (const auto *T = dyn_cast<TemplateSpecializationType>(QT.getTypePtr());
++      T && !T->isInstantiationDependentType() && isTypeAliasAsReflectionName(QT)) {
++    auto TL = TSI->getTypeLoc().castAs<TemplateSpecializationTypeLoc>();
++    TemplateArgumentListInfo Args(TL.getLAngleLoc(), TL.getRAngleLoc());
++    for (unsigned I = 0; I != TL.getNumArgs(); ++I)
++      Args.addArgument(TL.getArgLoc(I));
++    auto [Name, DefaultArgs] =
++        T->getTemplateName().getTemplateDeclAndDefaultArgs();
++    auto *TD = cast<TypeAliasTemplateDecl>(Name.getAsTemplateDecl());
++    CheckTemplateArgumentInfo CTAI;
++    if (CheckTemplateArgumentList(TD, TL.getTemplateNameLoc(), Args,
++                                  DefaultArgs, /*PartialTemplateArgs=*/false,
++                                  CTAI))
++      return ExprError();
++
++    for (auto &Arg : CTAI.CanonicalConverted)
++      Arg.setIsDefaulted(false);
++    QT = Context.getTemplateSpecializationType(
++        ElaboratedTypeKeyword::None, TemplateName(TD->getCanonicalDecl()),
++        CTAI.CanonicalConverted, /*CanonicalArgs=*/{}, T->getAliasedType());
++    Normalized = Context.getTrivialTypeSourceInfo(QT, TypeLoc);
++  }
++
++  if (const auto *UT = dyn_cast<UsingType>(QT.getTypePtr());
++      UT && !QT.hasLocalQualifiers() &&
++      UT->getKeyword() == ElaboratedTypeKeyword::None) {
++    const auto *Shadow = UT->getDecl();
++    const auto *Scope = Shadow->getDeclContext()->getRedeclContext();
++    const auto *Target =
++        Shadow->getTargetDecl()->getDeclContext()->getRedeclContext();
++    while (!Scope->Equals(Target)) {
++      const auto *NS = dyn_cast<NamespaceDecl>(Target);
++      if (!NS || !(NS->isInline() || NS->isAnonymousNamespace()))
++        break;
++      Target = NS->getParent()->getRedeclContext();
++    }
++    if (!Scope->isFileContext() || !Scope->Equals(Target)) {
++      Diag(TypeLoc, diag::err_reflect_using_declaration);
++      Diag(Shadow->getIntroducer()->getLocation(), diag::note_using_decl) << 0;
++      return ExprError();
++    }
++    Normalized = Context.getTrivialTypeSourceInfo(UT->desugar(), TypeLoc);
++  }
++  return CXXReflectExpr::Create(Context, CaretCaretLoc, TSI, Normalized);
+ }
+ 
+ namespace {
+diff --git a/clang/lib/Sema/SemaOverload.cpp b/clang/lib/Sema/SemaOverload.cpp
+index eafda32..edcc644 100644
+--- a/clang/lib/Sema/SemaOverload.cpp
++++ b/clang/lib/Sema/SemaOverload.cpp
+@@ -9108,6 +9108,10 @@ class BuiltinCandidateTypeSet  {
+   /// candidate set.
+   bool HasNullPtrType;
+ 
++  /// A flag indicating whether the reflection type was present in the
++  /// candidate set.
++  bool HasReflectionType;
++
+   /// Sema - The semantic analysis instance where we are building the
+   /// candidate type set.
+   Sema &SemaRef;
+@@ -9127,6 +9131,7 @@ public:
+     : HasNonRecordTypes(false),
+       HasArithmeticOrEnumeralTypes(false),
+       HasNullPtrType(false),
++      HasReflectionType(false),
+       SemaRef(SemaRef),
+       Context(SemaRef.Context) { }
+ 
+@@ -9151,6 +9156,7 @@ public:
+   bool hasNonRecordTypes() { return HasNonRecordTypes; }
+   bool hasArithmeticOrEnumeralTypes() { return HasArithmeticOrEnumeralTypes; }
+   bool hasNullPtrType() const { return HasNullPtrType; }
++  bool hasReflectionType() const { return HasReflectionType; }
+ };
+ 
+ } // end anonymous namespace
+@@ -9332,6 +9338,8 @@ BuiltinCandidateTypeSet::AddTypesConvertedFrom(QualType Ty,
+     MatrixTypes.insert(Ty);
+   } else if (Ty->isNullPtrType()) {
+     HasNullPtrType = true;
++  } else if (Ty->isMetaInfoType()) {
++    HasReflectionType = true;
+   } else if (AllowUserConversions && TyIsRec) {
+     // No conversion functions in incomplete types.
+     if (!SemaRef.isCompleteType(Loc, Ty))
+@@ -9811,6 +9819,14 @@ public:
+           S.AddBuiltinCandidate(ParamTypes, Args, CandidateSet);
+         }
+       }
++
++      if (CandidateTypes[ArgIdx].hasReflectionType()) {
++        CanQualType MetaInfoTy = S.Context.MetaInfoTy;
++        if (AddedTypes.insert(MetaInfoTy).second) {
++          QualType ParamTypes[2] = {MetaInfoTy, MetaInfoTy};
++          S.AddBuiltinCandidate(ParamTypes, Args, CandidateSet);
++        }
++      }
+     }
+   }
+ 
+diff --git a/clang/lib/Sema/SemaTemplate.cpp b/clang/lib/Sema/SemaTemplate.cpp
+index 7286a0c..29f0c5b 100644
+--- a/clang/lib/Sema/SemaTemplate.cpp
++++ b/clang/lib/Sema/SemaTemplate.cpp
+@@ -8174,8 +8174,9 @@ static Expr *BuildExpressionFromNonTypeTemplateArgumentValue(
+   case APValue::None:
+   case APValue::Indeterminate:
+     llvm_unreachable("Unexpected APValue kind.");
++  case APValue::Reflection:
+   case APValue::LValue:
+-  case APValue::MemberPointer:
++  case APValue::MemberPointer: {
+     // There isn't necessarily a valid equivalent source-level syntax for
+     // these; in particular, a naive lowering might violate access control.
+     // So for now we lower to a ConstantExpr holding the value, wrapped around
+@@ -8189,6 +8190,7 @@ static Expr *BuildExpressionFromNonTypeTemplateArgumentValue(
+     auto *OVE = new (S.Context) OpaqueValueExpr(Loc, T, VK);
+     return ConstantExpr::Create(S.Context, OVE, Val);
+   }
++  }
+   llvm_unreachable("Unhandled APValue::ValueKind enum");
+ }
+ 
+diff --git a/clang/lib/Sema/SemaType.cpp b/clang/lib/Sema/SemaType.cpp
+index 3f0a730..1a14d07 100644
+--- a/clang/lib/Sema/SemaType.cpp
++++ b/clang/lib/Sema/SemaType.cpp
+@@ -7314,7 +7314,9 @@ static bool handleMSPointerTypeQualifierAttr(TypeProcessingState &State,
+   if (ASIdx != LangAS::Default)
+     Pointee = S.Context.getAddrSpaceQualType(
+         S.Context.removeAddrSpaceQualType(Pointee), ASIdx);
+-  Type = State.getAttributedType(A, Type, S.Context.getPointerType(Pointee));
++  QualType Equivalent = S.Context.getQualifiedType(
++      S.Context.getPointerType(Pointee), Type.getQualifiers());
++  Type = State.getAttributedType(A, Type, Equivalent);
+   return false;
+ }
+ 
+diff --git a/clang/lib/Sema/TreeTransform.h b/clang/lib/Sema/TreeTransform.h
+index 11cd159..4c9f474 100644
+--- a/clang/lib/Sema/TreeTransform.h
++++ b/clang/lib/Sema/TreeTransform.h
+@@ -13395,8 +13395,30 @@ StmtResult TreeTransform<Derived>::TransformUnresolvedSYCLKernelCallStmt(
+ 
+ template <typename Derived>
+ ExprResult TreeTransform<Derived>::TransformCXXReflectExpr(CXXReflectExpr *E) {
+-  // TODO(reflection): Implement its transform
+-  assert(false && "not implemented yet");
++  switch (E->getKind()) {
++  case ReflectionKind::Type: {
++    auto *TSI = const_cast<TypeSourceInfo *>(E->getTypeSourceInfo());
++    TypeSourceInfo *NewT;
++
++    // Rebuild the entire TypeLoc if this is an alias; for alias template
++    // specializations, what determines identity is the template arguments
++    // (and the identity of the alias declaration), not the canonical type.
++    if (isTypeAliasAsReflectionName(TSI->getType())) {
++      TypeLocBuilder TLB;
++      QualType T = getDerived().TransformType(TLB, TSI->getTypeLoc());
++      NewT = T.isNull() ? nullptr : TLB.getTypeSourceInfo(SemaRef.Context, T);
++    } else {
++      NewT = getDerived().TransformType(TSI);
++    }
++    if (!NewT)
++      return ExprError();
++    return SemaRef.BuildCXXReflectExpr(E->getOperatorLoc(), NewT);
++  }
++  case ReflectionKind::Null:
++    llvm_unreachable("A null reflection should not reach here");
++  }
++
++  assert(false && "unknown or unimplemented reflection entities");
+   return ExprError();
+ }
+ 
+diff --git a/clang/lib/Serialization/ASTCommon.cpp b/clang/lib/Serialization/ASTCommon.cpp
+index 74265d5..0dae1d6 100644
+--- a/clang/lib/Serialization/ASTCommon.cpp
++++ b/clang/lib/Serialization/ASTCommon.cpp
+@@ -286,6 +286,9 @@ serialization::TypeIdxFromBuiltin(const BuiltinType *BT) {
+   case BuiltinType::BFloat16:
+     ID = PREDEF_TYPE_BFLOAT16_ID;
+     break;
++  case BuiltinType::MetaInfo:
++    ID = PREDEF_TYPE_META_INFO_ID;
++    break;
+   }
+ 
+   return TypeIdx(0, ID);
+diff --git a/clang/lib/Serialization/ASTReader.cpp b/clang/lib/Serialization/ASTReader.cpp
+index f0dd90f..7fed5f2 100644
+--- a/clang/lib/Serialization/ASTReader.cpp
++++ b/clang/lib/Serialization/ASTReader.cpp
+@@ -8067,6 +8067,9 @@ QualType ASTReader::GetType(TypeID ID) {
+     case PREDEF_TYPE_NULLPTR_ID:
+       T = Context.NullPtrTy;
+       break;
++    case PREDEF_TYPE_META_INFO_ID:
++      T = Context.MetaInfoTy;
++      break;
+     case PREDEF_TYPE_CHAR8_ID:
+       T = Context.Char8Ty;
+       break;
+@@ -8230,13 +8233,15 @@ ASTRecordReader::readTemplateArgumentLocInfo(TemplateArgument::ArgKind Kind) {
+                                    TemplateNameLoc, EllipsisLoc);
+   }
+   case TemplateArgument::Null:
++    return TemplateArgumentLocInfo();
+   case TemplateArgument::Integral:
+   case TemplateArgument::Declaration:
+   case TemplateArgument::NullPtr:
+   case TemplateArgument::StructuralValue:
+   case TemplateArgument::Pack:
+-    // FIXME: Is this right?
+-    return TemplateArgumentLocInfo();
++    // Synthesize a trivial LocInfo for these as TemplateArgumentLoc
++    // will assert otherwise.
++    return TemplateArgumentLocInfo(getASTContext(), SourceLocation());
+   }
+   llvm_unreachable("unexpected template argument loc");
+ }
+diff --git a/clang/lib/Serialization/ASTReaderStmt.cpp b/clang/lib/Serialization/ASTReaderStmt.cpp
+index 87cec16..85684e8 100644
+--- a/clang/lib/Serialization/ASTReaderStmt.cpp
++++ b/clang/lib/Serialization/ASTReaderStmt.cpp
+@@ -540,8 +540,22 @@ void ASTStmtReader::VisitCapturedStmt(CapturedStmt *S) {
+ }
+ 
+ void ASTStmtReader::VisitCXXReflectExpr(CXXReflectExpr *E) {
+-  // TODO(Reflection): Implement this.
+-  assert(false && "not implemented yet");
++  // TODO(Reflection): add support for TemplateReference, NamespaceReference and
++  // DeclRefExpr
++  VisitExpr(E);
++  E->CaretCaretLoc = readSourceLocation();
++  E->Kind = static_cast<ReflectionKind>(Record.readInt());
++  switch (E->Kind) {
++  case ReflectionKind::Null:
++    assert(false && "null reflection can't be constructed from parsing a "
++                    "reflection operand");
++    E->Operand = nullptr;
++    break;
++  case ReflectionKind::Type:
++    E->Operand = Record.readTypeSourceInfo();
++    E->Normalized = Record.readTypeSourceInfo();
++    break;
++  }
+ }
+ 
+ void ASTStmtReader::VisitSYCLKernelCallStmt(SYCLKernelCallStmt *S) {
+diff --git a/clang/lib/Serialization/ASTWriterStmt.cpp b/clang/lib/Serialization/ASTWriterStmt.cpp
+index 70477f4..bed7ccb 100644
+--- a/clang/lib/Serialization/ASTWriterStmt.cpp
++++ b/clang/lib/Serialization/ASTWriterStmt.cpp
+@@ -475,8 +475,24 @@ void ASTStmtWriter::VisitCoyieldExpr(CoyieldExpr *E) {
+ }
+ 
+ void ASTStmtWriter::VisitCXXReflectExpr(CXXReflectExpr *E) {
+-  // TODO(Reflection): Implement this.
+-  assert(false && "not implemented yet");
++  // TODO(Reflection): add support for TemplateReference, NamespaceReference and
++  // DeclRefExpr
++  VisitExpr(E);
++  Record.AddSourceLocation(E->getOperatorLoc());
++  Record.push_back(static_cast<uint64_t>(E->getKind()));
++  switch (E->getKind()) {
++  case ReflectionKind::Null:
++    assert(false && "null reflection can't be constructed from parsing a "
++                    "reflection operand");
++    break;
++  case ReflectionKind::Type:
++    Record.AddTypeSourceInfo(
++        const_cast<TypeSourceInfo *>(E->getTypeSourceInfo()));
++    Record.AddTypeSourceInfo(
++        const_cast<TypeSourceInfo *>(E->getNormalizedTypeSourceInfo()));
++    break;
++  }
++  Code = serialization::EXPR_REFLECT;
+ }
+ 
+ void ASTStmtWriter::VisitDependentCoawaitExpr(DependentCoawaitExpr *E) {
+diff --git a/clang/lib/UnifiedSymbolResolution/USRGeneration.cpp b/clang/lib/UnifiedSymbolResolution/USRGeneration.cpp
+index b39a36d..666661c 100644
+--- a/clang/lib/UnifiedSymbolResolution/USRGeneration.cpp
++++ b/clang/lib/UnifiedSymbolResolution/USRGeneration.cpp
+@@ -805,6 +805,9 @@ void USRGenerator::VisitType(QualType T) {
+       case BuiltinType::NullPtr:
+         Out << 'n';
+         break;
++      case BuiltinType::MetaInfo:
++        Out << "@BT@MetaInfo";
++        break;
+ #define IMAGE_TYPE(ImgType, Id, SingletonId, Access, Suffix)                   \
+   case BuiltinType::Id:                                                        \
+     Out << "@BT@" << #Suffix << "_" << #ImgType;                               \
+diff --git a/clang/test/AST/ast-dump-APValue-reflection.cpp b/clang/test/AST/ast-dump-APValue-reflection.cpp
+new file mode 100644
+index 0000000..baa8b07
+--- /dev/null
++++ b/clang/test/AST/ast-dump-APValue-reflection.cpp
+@@ -0,0 +1,49 @@
++// Test without serialization:
++// RUN: %clang_cc1 -triple x86_64-unknown-unknown -std=c++26 -freflection \
++// RUN:            -ast-dump %s -ast-dump-filter Test \
++// RUN: | FileCheck --strict-whitespace %s
++//
++// Test with serialization:
++// RUN: %clang_cc1 -triple x86_64-unknown-unknown -std=c++26 -freflection -emit-pch -o %t %s
++// RUN: %clang_cc1 -x c++ -triple x86_64-unknown-unknown -std=c++26 -freflection \
++// RUN:            -include-pch %t -ast-dump-all -ast-dump-filter Test /dev/null \
++// RUN: | sed -e "s/ <undeserialized declarations>//" -e "s/ imported//" \
++// RUN: | FileCheck --strict-whitespace %s
++// RUN: %clang_cc1 -triple x86_64-unknown-unknown -std=c++26 -freflection -ast-print %s | FileCheck %s --check-prefix=PRINT
++// RUN: %clang_cc1 -x c++ -triple x86_64-unknown-unknown -std=c++26 -freflection -include-pch %t -ast-print /dev/null | FileCheck %s --check-prefix=PRINT
++
++void TestReflection() {
++  constexpr auto x = ^^int;
++  // CHECK:  | `-VarDecl {{.*}} x 'const std::meta::info' constexpr cinit
++  // CHECK-NEXT:  |   |-value: Reflection ^^int
++
++  constexpr decltype(^^int) y{};
++  // CHECK:    `-VarDecl {{.*}} y {{.*}} constexpr listinit
++  // CHECK-NEXT:        |-value: Reflection std::meta::info{}
++}
++
++struct Record {};
++void TestTypeReflection() {
++  constexpr auto record = ^^Record;
++  // CHECK: VarDecl {{.*}} record 'const std::meta::info' constexpr cinit
++  // CHECK-NEXT: value: Reflection ^^Record
++  constexpr auto function = ^^void(int);
++  // CHECK: VarDecl {{.*}} function 'const std::meta::info' constexpr cinit
++  // CHECK-NEXT: value: Reflection ^^void (int)
++}
++
++using OrdinaryAlias = int;
++template <int N = 2> using AliasTemplate = int;
++void TestAliasReflection() {
++  constexpr auto ordinary = ^^OrdinaryAlias;
++  // CHECK: VarDecl {{.*}} ordinary 'const std::meta::info' constexpr cinit
++  // CHECK-NEXT: value: Reflection ^^OrdinaryAlias
++  constexpr auto expression = ^^AliasTemplate<1 + 1>;
++  // CHECK: VarDecl {{.*}} expression 'const std::meta::info' constexpr cinit
++  // CHECK-NEXT: value: Reflection ^^AliasTemplate<2>
++  constexpr auto defaulted = ^^AliasTemplate<>;
++  // CHECK: VarDecl {{.*}} defaulted 'const std::meta::info' constexpr cinit
++  // CHECK-NEXT: value: Reflection ^^AliasTemplate<2>
++  // PRINT: expression = ^^AliasTemplate<2>
++  // PRINT: defaulted = ^^AliasTemplate<2>
++}
+diff --git a/clang/test/CodeGenCXX/reflection-emit-meta-info-itanium.cpp b/clang/test/CodeGenCXX/reflection-emit-meta-info-itanium.cpp
+new file mode 100644
+index 0000000..a626616
+--- /dev/null
++++ b/clang/test/CodeGenCXX/reflection-emit-meta-info-itanium.cpp
+@@ -0,0 +1,7 @@
++// RUN: %clang_cc1 -std=c++26 -freflection -triple x86_64-unknown-linux-gnu \
++// RUN:   -emit-llvm -o - %s -verify
++
++int main() {
++  (void)(^^int); // expected-error {{cannot compile this scalar expression yet}}
++  return 0;
++}
+diff --git a/clang/test/CodeGenCXX/reflection-mangle-ms.cpp b/clang/test/CodeGenCXX/reflection-emit-meta-info-ms.cpp
+similarity index 100%
+rename from clang/test/CodeGenCXX/reflection-mangle-ms.cpp
+rename to clang/test/CodeGenCXX/reflection-emit-meta-info-ms.cpp
+diff --git a/clang/test/CodeGenCXX/reflection-mangle-itanium.cpp b/clang/test/CodeGenCXX/reflection-mangle-itanium.cpp
+index a626616..b9b3491 100644
+--- a/clang/test/CodeGenCXX/reflection-mangle-itanium.cpp
++++ b/clang/test/CodeGenCXX/reflection-mangle-itanium.cpp
+@@ -1,7 +1,161 @@
+-// RUN: %clang_cc1 -std=c++26 -freflection -triple x86_64-unknown-linux-gnu \
+-// RUN:   -emit-llvm -o - %s -verify
++// RUN: %clang_cc1 -std=c++26 -freflection -triple x86_64-unknown-linux-gnu -fblocks \
++// RUN:   -emit-llvm -o - %s | FileCheck %s
++// RUN: %clang_cc1 -std=c++26 -freflection -triple x86_64-unknown-linux-gnu -fblocks \
++// RUN:   -fexperimental-new-constant-interpreter -emit-llvm -o - %s | FileCheck %s
++
++using info = decltype(^^int);
++using Type = int;
++
++template <auto A>
++void foo () {}
+ 
+ int main() {
+-  (void)(^^int); // expected-error {{cannot compile this scalar expression yet}}
++  foo <info {}> ();
++  // CHECK: @_Z3fooITnDaLDmnuEEvv
++  foo <^^void> ();
++  // CHECK: @_Z3fooITnDaLDmtyvEEvv
++  foo <^^bool> ();
++  // CHECK: @_Z3fooITnDaLDmtybEEvv
++  foo <^^char> ();
++  // CHECK: @_Z3fooITnDaLDmtycEEvv
++  foo <^^signed char> ();
++  // CHECK: @_Z3fooITnDaLDmtyaEEvv
++  foo <^^unsigned char> ();
++  // CHECK: @_Z3fooITnDaLDmtyhEEvv
++  foo <^^short> ();
++  // CHECK: @_Z3fooITnDaLDmtysEEvv
++  foo <^^unsigned short> ();
++  // CHECK: @_Z3fooITnDaLDmtytEEvv
++  foo <^^int> ();
++  // CHECK: @_Z3fooITnDaLDmtyiEEvv
++  foo <^^unsigned int> ();
++  // CHECK: @_Z3fooITnDaLDmtyjEEvv
++  foo <^^long> ();
++  // CHECK: @_Z3fooITnDaLDmtylEEvv
++  foo <^^unsigned long> ();
++  // CHECK: @_Z3fooITnDaLDmtymEEvv
++  foo <^^long long> ();
++  // CHECK: @_Z3fooITnDaLDmtyxEEvv
++  foo <^^unsigned long long> ();
++  // CHECK: @_Z3fooITnDaLDmtyyEEvv
++  foo <^^float> ();
++  // CHECK: @_Z3fooITnDaLDmtyfEEvv
++  foo <^^double> ();
++  // CHECK: @_Z3fooITnDaLDmtydEEvv
++  foo <^^long double> ();
++  // CHECK: @_Z3fooITnDaLDmtyeEEvv
++  foo <^^__int128> ();
++  // CHECK: @_Z3fooITnDaLDmtynEEvv
++  foo <^^unsigned __int128> ();
++  // CHECK: @_Z3fooITnDaLDmtyoEEvv
++  foo <^^Type> ();
++  // CHECK: @_Z3fooITnDaLDmta4TypeEEvv
+   return 0;
+ }
++
++struct Record {};
++struct WithType { using type = int; };
++using Alias = Record;
++using Pointer = int *;
++Pointer pointer;
++template <auto R> void reflect() {}
++
++template <auto R> struct Reflected {};
++template <class T> Reflected<^^T *> dependent() { return {}; }
++
++void test() {
++  // CHECK: call void @_Z7reflectITnDaLDmtyP6RecordEEvv()
++  reflect<^^Record *>();
++  // CHECK: call void @_Z7reflectITnDaLDmtyA3_iEEvv()
++  reflect<^^int[3]>();
++  // CHECK: call void @_Z7reflectITnDaLDmtyFviEEEvv()
++  reflect<^^void(int)>();
++  // CHECK: call void @_Z7reflectITnDaLDmtyM6RecordiEEvv()
++  reflect<^^int Record::*>();
++  // CHECK: call void @_Z7reflectITnDaLDmta5AliasEEvv()
++  reflect<^^Alias>();
++  // CHECK: call void @_Z7reflectITnDaLDmtyDv4_iEEvv()
++  reflect<^^int __attribute__((ext_vector_type(4)))>();
++  // CHECK: call void @_Z7reflectITnDaLDmtyU13block_pointerFviEEEvv()
++  reflect<^^void (^)(int)>();
++  // CHECK: call void @_Z7reflectITnDaLDmtyDB17_EEvv()
++  reflect<^^_BitInt(17)>();
++  // CHECK: call {{.*}} @_Z9dependentIiE9ReflectedILDmtyPT_EEv()
++  dependent<int>();
++  // CHECK: call void @_Z7reflectITnDaLDmtyPiEEvv()
++  reflect<^^decltype(pointer)>();
++  // CHECK: call void @_Z7reflectITnDaLDmta7PointerEEvv()
++  reflect<^^Pointer>();
++  // CHECK: call void @_Z7reflectITnDaLDmtyiEEvv()
++  reflect<^^typename WithType::type>();
++}
++
++namespace AliasTemplates {
++template <class T = int> using A = T;
++template <class T> using B = T;
++template <unsigned N, unsigned M = N + 1> using Numbers = int;
++template <class... Ts> using Pack = int;
++template <class T, class... Ts> using MixedPack = int;
++template <template <class> class... TTs> using Templates = int;
++template <class T> using Ignored = int;
++template <info R> using Reflection = int;
++namespace Nested { template <class T> using Alias = T; }
++template <class T> struct Owner { template <class U> using Alias = int; };
++template <class T> Reflected<^^A<T>> dependent_alias() { return {}; }
++// CHECK-LABEL: define {{.*}} @_ZN14AliasTemplates5callsEv()
++void calls() {
++  // CHECK: call void @_Z7reflectITnDaLDmtaN14AliasTemplates1AIiEEEEvv()
++  reflect<^^A<>>();
++  // CHECK: call void @_Z7reflectITnDaLDmtaN14AliasTemplates1BIiEEEEvv()
++  reflect<^^B<int>>();
++  // CHECK: call void @_Z7reflectITnDaLDmtaN14AliasTemplates7NumbersILj2ELj3EEEEEvv()
++  reflect<^^Numbers<1 + 1>>();
++  // CHECK: call void @_Z7reflectITnDaLDmtaN14AliasTemplates4PackIJifEEEEEvv()
++  reflect<^^Pack<int, float>>();
++  // CHECK: call void @_Z7reflectITnDaLDmtaN14AliasTemplates9MixedPackIiJfdEEEEEvv()
++  reflect<^^MixedPack<int, float, double>>();
++  // CHECK: call void @_Z7reflect{{.*}}9TemplatesIJ{{.*}}EEEEEvv()
++  reflect<^^Templates<A, B>>();
++  // CHECK: call void @_Z7reflectITnDaLDmtaN14AliasTemplates6Nested5AliasIiEEEEvv()
++  reflect<^^Nested::Alias<int>>();
++  // CHECK: call void @_Z7reflectITnDaLDmtaN14AliasTemplates5OwnerIiE5AliasIfEEEEvv()
++  reflect<^^Owner<int>::Alias<float>>();
++  // CHECK: call void @_Z7reflectITnDaLDmtaN14AliasTemplates7IgnoredIiEEEEvv()
++  reflect<^^Ignored<int>>();
++  // CHECK: call void @_Z7reflectITnDaLDmtaN14AliasTemplates7IgnoredIfEEEEvv()
++  reflect<^^Ignored<float>>();
++  // CHECK: call void @_Z7reflectITnDaLDmtaN14AliasTemplates10ReflectionILDmtaNS0_1AIiEEEEEEEvv()
++  reflect<^^Reflection<^^A<int>>>();
++  // CHECK: call {{.*}} @_ZN14AliasTemplates15dependent_aliasIiEE9ReflectedILDmtaNS_1AIT_EEEEv()
++  dependent_alias<int>();
++}
++}
++
++namespace Substituted {
++template <info R> struct Owner {
++  template <int N> static void f(int (&)[R == ^^int ? N : N + 1]) {}
++};
++// CHECK-LABEL: define {{.*}} @_ZN11Substituted5callsEv()
++void calls() {
++  int a[2];
++  // CHECK: call void @_ZN11Substituted5Owner{{.*}}eqLDmtyiELDmtyiE
++  Owner<^^int>::f<2>(a);
++  // CHECK: call void @_ZN11Substituted5Owner{{.*}}eqLDmnuELDmtyiE
++  Owner<info{}>::f<1>(a);
++  // CHECK: call void @_ZN11Substituted5Owner{{.*}}eqLDmta4TypeELDmtyiE
++  Owner<^^Type>::f<1>(a);
++  // CHECK: call void @_ZN11Substituted5Owner{{.*}}eqLDmtaNS2_IiEEELDmtyiE
++  Owner<^^AliasTemplates::Ignored<int>>::f<1>(a);
++}
++}
++
++extern constexpr auto reflected_int = ^^int;
++static_assert(reflected_int == ^^int);
++
++namespace {
++struct Local {};
++}
++template <info R> void local_reflection() {}
++template <> void local_reflection<^^Local>() {}
++void call_local() { local_reflection<^^Local>(); }
++// CHECK-DAG: define internal void @{{.*}}local_reflection
+diff --git a/clang/test/Driver/cxx-header-search.cpp b/clang/test/Driver/cxx-header-search.cpp
+new file mode 100644
+index 0000000..2296424
+--- /dev/null
++++ b/clang/test/Driver/cxx-header-search.cpp
+@@ -0,0 +1,43 @@
++// Check that the paths of C++ headers vendored in clang
++// will be found before the C++ standard libraries
++
++// RUN: %clang -freflection -### %s -fsyntax-only 2>&1 \
++// RUN:     --target=x86_64-unknown-linux-gnu \
++// RUN:     -stdlib=libc++ \
++// RUN:     -ccc-install-dir %S/Inputs/basic_linux_tree/usr/bin \
++// RUN:     -resource-dir=%S/Inputs/resource_dir \
++// RUN:     --sysroot=%S/Inputs/basic_linux_libcxx_tree \
++// RUN:   | FileCheck --check-prefix=CHECK-LIBCXX %s
++// CHECK-LIBCXX: "-cc1"
++// CHECK-LIBCXX-SAME: "-resource-dir" "[[RESOURCE_DIR:[^"]+]]"
++// CHECK-LIBCXX-SAME: "-internal-isystem" "[[RESOURCE_DIR]]{{/|\\\\}}include{{/|\\\\}}cxx"
++// CHECK-LIBCXX-SAME: "-internal-isystem" "{{[^"]+}}{{/|\\\\}}c++{{/|\\\\}}v1"
++// CHECK-LIBCXX-SAME: "-internal-isystem" "[[RESOURCE_DIR]]{{/|\\\\}}include"
++
++// RUN: %clang -freflection -### %s -fsyntax-only 2>&1 \
++// RUN:     --target=x86_64-unknown-linux-gnu \
++// RUN:     -resource-dir=%S/Inputs/resource_dir \
++// RUN:     -stdlib++-isystem %S/Inputs/stdlib \
++// RUN:   | FileCheck --check-prefix=CHECK-STDLIBCXX %s
++// CHECK-STDLIBCXX: "-cc1"
++// CHECK-STDLIBCXX-SAME: "-resource-dir" "[[RESOURCE_DIR:[^"]+]]"
++// CHECK-STDLIBCXX-SAME: "-internal-isystem" "[[RESOURCE_DIR]]{{/|\\\\}}include{{/|\\\\}}cxx"
++// CHECK-STDLIBCXX-SAME: "-internal-isystem" "{{[^"]+}}{{/|\\\\}}Inputs{{/|\\\\}}stdlib"
++// CHECK-STDLIBCXX-SAME: "-internal-isystem" "[[RESOURCE_DIR]]{{/|\\\\}}include"
++
++// The directory is not added with -nostdinc or -nobuiltininc, or for C.
++// RUN: %clang -freflection -### %s -fsyntax-only -nostdinc 2>&1 \
++// RUN:     --target=x86_64-unknown-linux-gnu \
++// RUN:     -resource-dir=%S/Inputs/resource_dir \
++// RUN:   | FileCheck --check-prefix=CHECK-NONE %s
++// RUN: %clang -freflection -### %s -fsyntax-only -nobuiltininc 2>&1 \
++// RUN:     --target=x86_64-unknown-linux-gnu \
++// RUN:     -resource-dir=%S/Inputs/resource_dir \
++// RUN:   | FileCheck --check-prefix=CHECK-NONE %s
++// RUN: %clang -freflection -### -x c %s -fsyntax-only 2>&1 \
++// RUN:     --target=x86_64-unknown-linux-gnu \
++// RUN:     -resource-dir=%S/Inputs/resource_dir \
++// RUN:   | FileCheck --check-prefix=CHECK-NONE %s
++// CHECK-NONE: "-cc1"
++// CHECK-NONE-SAME: "-resource-dir" "[[RESOURCE_DIR:[^"]+]]"
++// CHECK-NONE-NOT: "-internal-isystem" "[[RESOURCE_DIR]]{{/|\\\\}}include{{/|\\\\}}cxx"
+diff --git a/clang/test/Headers/meta.cpp b/clang/test/Headers/meta.cpp
+new file mode 100644
+index 0000000..32d7ba3
+--- /dev/null
++++ b/clang/test/Headers/meta.cpp
+@@ -0,0 +1,133 @@
++// RUN: %clang_cc1 -internal-isystem %resource_dir/cxx %s -triple x86_64-unknown-linux -std=c++26 -freflection -fsyntax-only -verify=expected,std
++// RUN: %clang_cc1 -internal-isystem %resource_dir/cxx %s -triple x86_64-unknown-linux -std=c++26 -freflection -fexperimental-new-constant-interpreter -fsyntax-only -verify=expected,std
++// RUN: %clang_cc1 -internal-isystem %resource_dir/cxx %s -triple x86_64-unknown-linux -std=c++26 -freflection -fsyntax-only -verify=expected,builtin -DUSE_BUILTIN
++// RUN: %clang_cc1 -internal-isystem %resource_dir/cxx %s -triple x86_64-unknown-linux -std=c++26 -freflection -fexperimental-new-constant-interpreter -fsyntax-only -verify=expected,builtin -DUSE_BUILTIN
++
++#include <meta>
++#include <stdint.h>
++#include <stddef.h>
++
++#ifdef USE_BUILTIN
++#  define meta_is_type __builtin_meta_is_type
++#else
++#  define meta_is_type std::meta::is_type
++#endif
++
++static_assert(__is_same(std::meta::info, decltype(^^int)));
++
++struct S {};
++namespace A{};
++
++using IntAlias = int;
++using ConstIntAlias = const int;
++template <typename T> using Identity = T;
++
++consteval void test_pass() {
++  static_assert(meta_is_type(^^std::meta::info));
++  static_assert(meta_is_type(^^void));
++  static_assert(meta_is_type(^^bool));
++  static_assert(meta_is_type(^^char));
++  static_assert(meta_is_type(^^signed char));
++  static_assert(meta_is_type(^^unsigned char));
++  static_assert(meta_is_type(^^short));
++  static_assert(meta_is_type(^^unsigned short));
++  static_assert(meta_is_type(^^int));
++  static_assert(meta_is_type(^^unsigned int));
++  static_assert(meta_is_type(^^double));
++  static_assert(meta_is_type(^^float));
++  static_assert(meta_is_type(^^long));
++  static_assert(meta_is_type(^^long long));
++  static_assert(meta_is_type(^^unsigned long));
++  static_assert(meta_is_type(^^unsigned long long));
++
++  static_assert(meta_is_type(^^char8_t));
++  static_assert(meta_is_type(^^char16_t));
++  static_assert(meta_is_type(^^char32_t));
++  static_assert(meta_is_type(^^wchar_t));
++  static_assert(meta_is_type(^^int8_t));
++  static_assert(meta_is_type(^^int16_t));
++  static_assert(meta_is_type(^^int32_t));
++  static_assert(meta_is_type(^^int64_t));
++  static_assert(meta_is_type(^^uint8_t));
++  static_assert(meta_is_type(^^uint16_t));
++  static_assert(meta_is_type(^^uint32_t));
++  static_assert(meta_is_type(^^uint64_t));
++  static_assert(meta_is_type(^^intmax_t));
++  static_assert(meta_is_type(^^uintmax_t));
++  static_assert(meta_is_type(^^intptr_t));
++  static_assert(meta_is_type(^^uintptr_t));
++  static_assert(meta_is_type(^^size_t));
++  static_assert(meta_is_type(^^__int128_t));
++  static_assert(meta_is_type(^^__uint128_t));
++
++  static_assert(meta_is_type(^^const int));
++  static_assert(meta_is_type(^^volatile int));
++  static_assert(meta_is_type(^^const volatile int));
++  static_assert(meta_is_type(^^int const));
++  static_assert(meta_is_type(^^const unsigned long long));
++  static_assert(meta_is_type(^^volatile double));
++  static_assert(meta_is_type(^^const bool));
++  static_assert(meta_is_type(^^const std::meta::info));
++
++  static_assert(meta_is_type(^^IntAlias));
++  static_assert(meta_is_type(^^const IntAlias));
++  static_assert(meta_is_type(^^ConstIntAlias));
++  static_assert(meta_is_type(^^volatile ConstIntAlias));
++  static_assert(meta_is_type(^^const int32_t));
++  static_assert(meta_is_type(^^Identity<int>));
++  static_assert(meta_is_type(^^Identity<const float>));
++
++  static_assert(meta_is_type(^^decltype(nullptr)));
++  static_assert(meta_is_type(^^decltype(42)));
++  static_assert(meta_is_type(^^decltype(sizeof(int))));
++  static_assert(meta_is_type(^^decltype(^^int)));
++
++  constexpr std::meta::info null{};
++  static_assert(!meta_is_type(null));
++}
++
++
++constexpr std::meta::info r = ^^int;
++static_assert(meta_is_type(r));
++static_assert(!meta_is_type(std::meta::info{}));
++
++template <std::meta::info R> consteval bool f() { return meta_is_type(R); }
++static_assert(f<^^int>());
++
++bool x = meta_is_type(^^int);
++constexpr bool y = meta_is_type(^^int);
++
++auto *fp = &meta_is_type;
++// std-error@-1 {{cannot take address of consteval function 'is_type' outside of an immediate invocation}}
++// std-note@*:* {{declared here}}
++// builtin-error@-3 {{builtin functions must be directly called}}
++// builtin-error@-4 {{cannot take address of consteval function '__builtin_meta_is_type' outside of an immediate invocation}}
++
++consteval void test_fail() {
++  static_assert(meta_is_type(^^S));
++  static_assert(!meta_is_type(^^A)); // expected-error {{unknown or unimplemented reflectable entity}}
++  static_assert(meta_is_type(^^int*));
++  static_assert(meta_is_type(^^int&));
++  static_assert(meta_is_type(^^int[3]));
++}
++
++consteval bool test_with_no_arg() {
++  return meta_is_type();
++  // std-error@-1 {{too few arguments to function call, single argument '__r' was not specified}}
++  // std-note@*:* {{'is_type' declared here}}
++  // builtin-error@-3 {{too few arguments to function call, expected 1, have 0}}
++}
++
++consteval bool test_with_more_than_args_needed() {
++  return meta_is_type(^^int, ^^float);
++  // std-error@-1 {{too many arguments to function call, expected single argument '__r', have 2 arguments}}
++  // std-note@*:* {{'is_type' declared here}}
++  // builtin-error@-3 {{too many arguments to function call, expected 1, have 2}}
++}
++
++consteval bool test_with_wrong_type() {
++  return meta_is_type(42);
++  // std-error@-1 {{cannot initialize a parameter of type 'info' (aka 'std::meta::info') with an rvalue of type 'int'}}
++  // std-note@*:* {{passing argument to parameter '__r' here}}
++  // builtin-error@-3 {{cannot initialize a parameter of type 'std::meta::info' with an rvalue of type 'int'}}
++}
+diff --git a/clang/test/PCH/reflection.cpp b/clang/test/PCH/reflection.cpp
+new file mode 100644
+index 0000000..b3d5d0f
+--- /dev/null
++++ b/clang/test/PCH/reflection.cpp
+@@ -0,0 +1,45 @@
++// RUN: %clang_cc1 -std=c++26 -freflection -include %S/reflection_include.h -fsyntax-only -verify %s
++// RUN: %clang_cc1 -std=c++26 -freflection -x c++-header %S/reflection_include.h -emit-pch -o %t
++// RUN: %clang_cc1 -std=c++26 -freflection -include-pch %t -fsyntax-only -verify %s
++// RUN: %clang_cc1 -std=c++26 -freflection -fexperimental-new-constant-interpreter -include %S/reflection_include.h -fsyntax-only -verify %s
++// RUN: %clang_cc1 -std=c++26 -freflection -fexperimental-new-constant-interpreter -x c++-header %S/reflection_include.h -emit-pch -o %t.new
++// RUN: %clang_cc1 -std=c++26 -freflection -fexperimental-new-constant-interpreter -include-pch %t.new -fsyntax-only -verify %s
++// expected-no-diagnostics
++
++static_assert(^^int == ^^int);
++static_assert(^^int != ^^double);
++static_assert(info{} != ^^int);
++static_assert(__is_same(decltype(^^int), info));
++static_assert(__is_same(decltype(^^double), info));
++
++static_assert(record == ^^Record);
++static_assert(alias == ^^Alias);
++static_assert(__is_same(Reflected<record>, Reflected<^^Record>));
++
++static_assert(typename_type == ^^int);
++static_assert(written_type<WithType>() == ^^int);
++static_assert(__is_same(Reflected<typename_type>, Reflected<^^int>));
++
++static_assert(AliasTemplates::defaulted == ^^AliasTemplates::Defaults<int, int>);
++static_assert(AliasTemplates::number == ^^AliasTemplates::Numbers<2, 3>);
++static_assert(AliasTemplates::packed == ^^AliasTemplates::Pack<int, Record>);
++static_assert(AliasTemplates::dependent<float>() == ^^AliasTemplates::Defaults<float>);
++static_assert(AliasTemplates::pack<int, Record>() == AliasTemplates::packed);
++static_assert(__is_same(decltype(AliasTemplates::defaulted_argument),
++                       Reflected<^^AliasTemplates::Defaults<int>>));
++static_assert(__is_same(decltype(AliasTemplates::number_argument),
++                       Reflected<^^AliasTemplates::Numbers<2>>));
++static_assert(__is_same(decltype(AliasTemplates::pack_argument),
++                       Reflected<^^AliasTemplates::Pack<int, Record>>));
++static_assert(__is_same(decltype(AliasTemplates::ordinary_alias_argument),
++                       Reflected<^^Alias>));
++
++static_assert(AliasTemplates::nested ==
++              ^^AliasTemplates::Reflection<^^AliasTemplates::Defaults<int>>);
++static_assert(__is_same(decltype(AliasTemplates::nested_argument),
++                       Reflected<^^AliasTemplates::Reflection<^^AliasTemplates::Defaults<int>>>));
++
++static_assert(identity<^^int>() == ^^int);
++static_assert(identity<info{}>() == info{});
++static_assert(identity<alias>() == alias);
++static_assert(identity<AliasTemplates::defaulted>() == AliasTemplates::defaulted);
+diff --git a/clang/test/PCH/reflection_include.h b/clang/test/PCH/reflection_include.h
+new file mode 100644
+index 0000000..948d0f4
+--- /dev/null
++++ b/clang/test/PCH/reflection_include.h
+@@ -0,0 +1,39 @@
++using info = decltype(^^int);
++
++struct Record {};
++using Alias = Record;
++template <info R> struct Reflected {};
++constexpr auto record = ^^Record;
++constexpr auto alias = ^^Alias;
++
++struct WithType { using type = int; };
++template <class T> consteval info written_type() {
++  return ^^typename T::type;
++}
++constexpr auto typename_type = ^^typename WithType::type;
++
++namespace AliasTemplates {
++template <class T = int, class U = T> using Defaults = int;
++template <int N, int M = N + 1> using Numbers = int;
++template <class... Ts> using Pack = int;
++constexpr info defaulted = ^^Defaults<>;
++constexpr info number = ^^Numbers<1 + 1>;
++constexpr info packed = ^^Pack<int, Record>;
++template <info R> using Reflection = int;
++constexpr info nested = ^^Reflection<defaulted>;
++Reflected<nested> nested_argument;
++template <class T> consteval info dependent() { return ^^Defaults<T>; }
++template <class... Ts> consteval info pack() { return ^^Pack<Ts...>; }
++Reflected<defaulted> defaulted_argument;
++Reflected<number> number_argument;
++Reflected<packed> pack_argument;
++Reflected<alias> ordinary_alias_argument;
++}
++
++// Instantiate before serialization so the substituted reflection values
++// in these function bodies are also written to the PCH.
++template <info R> consteval info identity() { return R; }
++static_assert(identity<^^int>() == ^^int);
++static_assert(identity<info{}>() == info{});
++static_assert(identity<alias>() == alias);
++static_assert(identity<AliasTemplates::defaulted>() == AliasTemplates::defaulted);
+diff --git a/clang/test/Parser/parsing-reflection.cpp b/clang/test/Parser/parsing-reflection.cpp
+index 4eabe7d..0be7ce5 100644
+--- a/clang/test/Parser/parsing-reflection.cpp
++++ b/clang/test/Parser/parsing-reflection.cpp
+@@ -26,7 +26,67 @@ consteval void test()
+     (void)(^^::); // expected-error {{unknown or unimplemented reflectable entity}}
+     constexpr auto x = 1;
+     (void)(^^x); // expected-error {{unknown or unimplemented reflectable entity}}
+-    (void)(^^A); // expected-error {{unknown or unimplemented reflectable entity}}
++    (void)(^^A);
+     (void)(^^B); // expected-error {{unknown or unimplemented reflectable entity}}
+     (void)(^^f); // expected-error {{unknown or unimplemented reflectable entity}}
+ }
++
++auto a = ^^auto; // expected-error {{'auto' not allowed here}}
++auto b = ^^decltype(auto); // expected-error {{'decltype(auto)' not allowed here}}
++auto c = ^^int &*; // expected-error {{'type name' declared as a pointer to a reference}}
++auto d = ^^int[-1]; // expected-error {{array size is negative}}
++auto e = ^^void[3]; // expected-error {{array has incomplete element type 'void'}}
++
++template <class... Ts> void unexpanded() {
++  (void)^^Ts; // expected-error {{expression contains unexpanded parameter pack 'Ts'}}
++}
++
++template <class T> consteval auto missing() {
++  return ^^typename T::missing; // expected-error {{no type named 'missing' in 'Empty'}}
++}
++struct Empty {};
++auto missing_result = missing<Empty>(); // expected-note {{in instantiation of function template specialization 'missing<Empty>' requested here}}
++
++template <int... Ns> void unexpanded_arrays() {
++  (void)^^int[Ns]; // expected-error {{expression contains unexpanded parameter pack 'Ns'}}
++}
++
++namespace Names { struct Record {}; using Alias = int; }
++namespace Imported {
++using Names::Record; // expected-note {{using declaration}}
++using Names::Alias; // expected-note {{using declaration}}
++}
++auto imported_record = ^^Imported::Record; // expected-error {{cannot reflect a name found through a using-declaration}}
++auto imported_alias = ^^Imported::Alias; // expected-error {{cannot reflect a name found through a using-declaration}}
++
++namespace Transparent {
++inline namespace V { using Alias = int; }
++using V::Alias;
++namespace { struct Local {}; }
++using Transparent::Local;
++}
++static_assert(^^Transparent::Alias == ^^Transparent::V::Alias);
++static_assert(^^Transparent::Alias != ^^int);
++static_assert(^^Transparent::Local == ^^struct Transparent::Local);
++
++namespace PackIndexing {
++template <unsigned I, class... Ts> consteval auto selected() {
++  return ^^Ts...[I]; // expected-error {{invalid index 2 for pack 'Ts' of size 2}}
++}
++auto bad_index = selected<2, int, float>(); // expected-note {{in instantiation of function template specialization 'PackIndexing::selected<2U, int, float>' requested here}}
++}
++
++template <class T, class U> using Pair = int; // expected-note {{template parameter is declared here}}
++template <class... Ts> consteval auto expanded_pair() {
++  return ^^Pair<Ts...>; // expected-error {{pack expansion used as argument for non-pack parameter of alias template}}
++}
++
++template <class T> struct Class;
++template <class... Ts> void unexpanded_class() {
++  (void)^^Class<Ts>; // expected-error {{expression contains unexpanded parameter pack 'Ts'}}
++}
++
++template <class T> using Alias = int;
++template <class... Ts> void unexpanded_alias() {
++  (void)^^Alias<Ts>; // expected-error {{expression contains unexpanded parameter pack 'Ts'}}
++}
+diff --git a/clang/test/Sema/reflection-meta-info.fail.cpp b/clang/test/Sema/reflection-meta-info.fail.cpp
+new file mode 100644
+index 0000000..75d5d4c
+--- /dev/null
++++ b/clang/test/Sema/reflection-meta-info.fail.cpp
+@@ -0,0 +1,78 @@
++// RUN: %clang_cc1 %s -std=c++26 -freflection -Wno-vla-cxx-extension -fsyntax-only -verify
++// RUN: %clang_cc1 %s -std=c++26 -freflection -fexperimental-new-constant-interpreter -Wno-vla-cxx-extension -fsyntax-only -verify
++
++using info = decltype(^^int);
++
++struct X { int a; }; // expected-note {{candidate constructor (the implicit copy constructor) not viable: no known conversion from 'std::meta::info' to 'const X' for 1st argument}} \
++                     // expected-note {{candidate constructor (the implicit move constructor) not viable: no known conversion from 'std::meta::info' to 'X' for 1st argument}} \
++                     // expected-note {{candidate constructor (the implicit default constructor) not viable: requires 0 arguments, but 1 was provided}}
++template <typename T = X, auto ptm = &X::a>
++constexpr auto ptmOp = ((T)(^^int)).*ptm; // expected-error {{no matching conversion for C-style cast from 'std::meta::info' to 'X'}}
++constexpr auto var = ptmOp<>; // expected-note {{in instantiation of variable template specialization 'ptmOp' requested here}}
++
++static_assert(^^int == ^^float); // expected-error {{static assertion failed due to requirement '^^int == ^^float'}}
++static_assert(info{} == ^^int); // expected-error {{static assertion failed due to requirement 'std::meta::info{} == ^^int'}}
++
++consteval void test()
++{
++    (^^char)++; // expected-error {{cannot increment value of type 'std::meta::info'}}
++    (^^short)++; // expected-error {{cannot increment value of type 'std::meta::info'}}
++    (^^int)++; // expected-error {{cannot increment value of type 'std::meta::info'}}
++    (^^char)--; // expected-error {{cannot decrement value of type 'std::meta::info'}}
++    (^^short)--; // expected-error {{cannot decrement value of type 'std::meta::info'}}
++    (^^int)--; // expected-error {{cannot decrement value of type 'std::meta::info'}}
++
++    ++(^^char); // expected-error {{cannot increment value of type 'std::meta::info'}}
++    ++(^^short); // expected-error {{cannot increment value of type 'std::meta::info'}}
++    ++(^^int); // expected-error {{cannot increment value of type 'std::meta::info'}}
++    --(^^char); // expected-error {{cannot decrement value of type 'std::meta::info'}}
++    --(^^short); // expected-error {{cannot decrement value of type 'std::meta::info'}}
++    --(^^int); // expected-error {{cannot decrement value of type 'std::meta::info'}}
++
++    ~(^^int);  // expected-error {{invalid argument type 'std::meta::info' to unary expression}}
++    !(^^float);  // expected-error {{invalid argument type 'std::meta::info' to unary expression}}
++
++    (^^int) + (^^int); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++    (^^double) - (^^float); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++    (^^char) * (^^short); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++    (^^long) / (^^long); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++
++    (^^int) & (^^int); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++    (^^int) | (^^int); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++    (^^int) ^ (^^int); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++
++    (^^int) < (^^int); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++    (^^int) > (^^int); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++    (^^int) <= (^^int); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++    (^^int) >= (^^int); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++    (^^int) <=>(^^int); // expected-error {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++
++    // expected-error@+2 {{value of type 'std::meta::info' is not contextually convertible to 'bool'}}
++    // expected-error@+1 {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++    (^^int) && (^^int);
++    // expected-error@+2 {{value of type 'std::meta::info' is not contextually convertible to 'bool'}}
++    // expected-error@+1 {{invalid operands to binary expression ('std::meta::info' and 'std::meta::info')}}
++    (^^int) || (^^int);
++}
++
++void vla(int n) {
++  (void)^^int[n]; // expected-error {{cannot reflect variably modified type}}
++  (void)^^int (*)[n]; // expected-error {{cannot reflect variably modified type}}
++  (void)^^int (&)[n]; // expected-error {{cannot reflect variably modified type}}
++  int array[n];
++  (void)^^decltype(array); // expected-error {{cannot reflect variably modified type}}
++  (void)^^__typeof__(array); // expected-error {{cannot reflect variably modified type}}
++  using VLA = int[n];
++  (void)^^VLA; // expected-error {{cannot reflect variably modified type}}
++  (void)^^VLA *; // expected-error {{cannot reflect variably modified type}}
++}
++
++template <class T> void dependent_vla(T n) {
++  (void)^^int[n]; // expected-error {{cannot reflect variably modified type}}
++}
++void instantiate() {
++  dependent_vla<int>(3); // expected-note {{in instantiation of function template specialization 'dependent_vla<int>' requested here}}
++}
++
++struct Bytes { unsigned char data[sizeof(info)]; };
++constexpr auto bits = __builtin_bit_cast(Bytes, ^^int); // expected-error {{constexpr variable 'bits' must be initialized by a constant expression}} expected-note {{constexpr bit cast involving type 'std::meta::info' is not yet supported}}
+diff --git a/clang/test/Sema/reflection-meta-info.pass.cpp b/clang/test/Sema/reflection-meta-info.pass.cpp
+new file mode 100644
+index 0000000..a244e7e
+--- /dev/null
++++ b/clang/test/Sema/reflection-meta-info.pass.cpp
+@@ -0,0 +1,567 @@
++// RUN: %clang_cc1 %s -triple x86_64-unknown-linux-gnu -std=c++26 -freflection -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify
++// RUN: %clang_cc1 %s -triple x86_64-unknown-linux-gnu -std=c++26 -freflection -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify -fexperimental-new-constant-interpreter
++// RUN: %clang_cc1 %s -triple x86_64-pc-windows-msvc -std=c++26 -freflection -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify
++// RUN: %clang_cc1 %s -triple x86_64-pc-windows-msvc -std=c++26 -freflection -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify -fexperimental-new-constant-interpreter
++// expected-no-diagnostics
++
++typedef int int32_t;
++using A = int;
++
++using info = decltype(^^int);
++
++template <auto R>
++consteval auto f1() {
++  return R;
++}
++
++template <decltype(^^int) R>
++consteval auto f2() {
++  return R;
++}
++
++template <info R>
++consteval auto f3() {
++  return R;
++}
++
++template <const auto R>
++consteval auto f4() {
++  return R;
++}
++
++template <const decltype(^^int) R>
++consteval auto f5() {
++  return R;
++}
++
++template <const info R>
++consteval auto f6() {
++  return R;
++}
++
++consteval void test()
++{
++    constexpr auto r = ^^int;
++    constexpr auto q = ^^float;
++    constexpr info v{};
++
++    static_assert(__is_same(decltype(^^int), info));
++    static_assert(__is_same(decltype(^^float), info));
++    static_assert(__is_same(decltype(^^double), info));
++    static_assert(__is_same(decltype(^^long), info));
++    static_assert(__is_same(decltype(^^long long), info));
++    static_assert(__is_same(decltype(^^short), info));
++    static_assert(__is_same(decltype(^^char), info));
++    static_assert(__is_same(decltype(^^unsigned char), info));
++    static_assert(__is_same(decltype(^^unsigned short), info));
++    static_assert(__is_same(decltype(^^unsigned int), info));
++    static_assert(__is_same(decltype(^^unsigned long), info));
++    static_assert(__is_same(decltype(^^unsigned long long), info));
++    static_assert(__is_same(decltype(^^info), info));
++
++    static_assert(__is_same(decltype(^^int), decltype(^^int)));
++    static_assert(__is_same(decltype(^^int), decltype(^^float)));
++    static_assert(__is_same(decltype(^^int), decltype(^^char)));
++    static_assert(__is_same(decltype(^^double), decltype(^^float)));
++
++    static_assert(!__is_same(decltype(^^int), int));
++    static_assert(__is_scalar(info));
++
++    static_assert(f1< ^^int >() == ^^int);
++    static_assert(f1< ^^A >() != ^^int);
++    static_assert(f1< ^^float>() != ^^int);
++
++    static_assert(f2<r>() == ^^int);
++    static_assert(f2<^^int>() == ^^int);
++    static_assert(f2<^^float>() != ^^int);
++    static_assert(f2<^^int>() == f1<^^int>());
++
++    static_assert(f3<r>() == ^^int);
++    static_assert(f3<^^int>() == ^^int);
++    static_assert(f3<^^float>() != ^^int);
++    static_assert(f3<^^int>() == f2<^^int>());
++
++    static_assert(f4<r>() == ^^int);
++    static_assert(f4<^^int>() == ^^int);
++    static_assert(f4<^^float>() != ^^int);
++    static_assert(f4<^^int>() == f3<^^int>());
++
++    static_assert(f5<r>() == ^^int);
++    static_assert(f5<^^int>() == ^^int);
++    static_assert(f5<^^float>() != ^^int);
++    static_assert(f5<^^int>() == f4<^^int>());
++
++    static_assert(f6<r>() == ^^int);
++    static_assert(f6<^^int>() == ^^int);
++    static_assert(f6<^^float>() != ^^int);
++    static_assert(f6<^^int>() == f5<^^int>());
++
++    static_assert(sizeof(info) == sizeof(void*));
++    static_assert(alignof(info) == sizeof(void*));
++    static_assert(sizeof(decltype(^^int)) == sizeof(decltype(^^float)));
++    static_assert(^^int32_t != ^^int);
++    static_assert(^^const int != ^^int);
++    static_assert(^^volatile int32_t == ^^volatile int);
++    static_assert(^^const volatile int32_t == ^^const volatile int);
++    static_assert(^^A != ^^int);
++    static_assert(^^const A == ^^const int);
++
++
++    static_assert(^^int == ^^int);
++    static_assert(^^int != ^^float);
++    static_assert(^^float != ^^int);
++    static_assert(!(^^float == ^^int));
++    static_assert(r != q);
++
++    int a;
++    static_assert(^^int == ^^decltype(a));
++
++    using foo = const int;
++    static_assert(^^foo != ^^const int);
++    static_assert(^^const foo == ^^const int);
++    static_assert(^^const int == ^^int const);
++}
++namespace StandardTypes {
++struct Incomplete;
++struct Record { int member; };
++union Union { int member; };
++enum Enum { enumerator };
++enum class ScopedEnum {};
++enum class ForwardEnum;
++template <class T> struct ClassTemplate {};
++template <class T> using AliasTemplate = ClassTemplate<T>;
++
++static_assert(^^Incomplete == ^^struct Incomplete);
++static_assert(^^Record == ^^struct Record);
++static_assert(^^Union == ^^union Union);
++static_assert(^^Enum == ^^enum Enum);
++static_assert(^^Record != ^^Union);
++static_assert(^^Enum != ^^ScopedEnum);
++static_assert(^^ForwardEnum != ^^ScopedEnum);
++static_assert(^^const ClassTemplate<int> == ^^const AliasTemplate<int>);
++static_assert(^^ClassTemplate<int> != ^^ClassTemplate<float>);
++static_assert(^^const Record != ^^Record);
++static_assert(^^volatile Record != ^^const Record);
++static_assert(^^Record * != ^^const Record *);
++static_assert(^^int * != ^^int *const);
++static_assert(^^int & != ^^int &&);
++static_assert(^^int[3] == ^^int[1 + 2]);
++static_assert(^^int[3] != ^^int[4]);
++static_assert(^^int[] != ^^int[3]);
++static_assert(^^int[2][3] != ^^int[3][2]);
++static_assert(^^void(int) != ^^void(float));
++static_assert(^^void(int, ...) != ^^void(int));
++static_assert(^^void() noexcept != ^^void());
++static_assert(^^int Record::* != ^^float Record::*);
++static_assert(^^void (Record::*)() const != ^^void (Record::*)());
++static_assert(^^void (Record::*)() & != ^^void (Record::*)() &&);
++static_assert(^^void (*)(int) != ^^void(int));
++
++using Pointer = int *;
++using OtherPointer = Pointer;
++using Array = int[3];
++static_assert(^^Pointer != ^^int *);
++static_assert(^^Pointer != ^^OtherPointer);
++static_assert(^^const Pointer == ^^int *const);
++static_assert(^^Array != ^^int[3]);
++static_assert(^^const Array == ^^const int[3]);
++
++Record object;
++static_assert(^^decltype(object) == ^^Record);
++Pointer pointer_object;
++static_assert(^^decltype(pointer_object) == ^^int *);
++static_assert(^^decltype(pointer_object) != ^^Pointer);
++static_assert(^^decltype((object)) == ^^Record &);
++
++template <info R> struct Reflected {};
++static_assert(!__is_same(Reflected<^^int *>, Reflected<^^float *>));
++static_assert(__is_same(Reflected<^^Record>, Reflected<^^struct Record>));
++static_assert(!__is_same(Reflected<^^Pointer>, Reflected<^^int *>));
++
++template <class T, int N> consteval bool dependent() {
++  static_assert(__is_same(decltype(^^T), info));
++  static_assert(__is_same(decltype(^^typename T::type), info));
++  return (^^const typename T::type) == (^^const int) &&
++         (^^int[N]) == (^^int[3]);
++}
++struct WithType { using type = int; };
++static_assert(dependent<WithType, 3>());
++static_assert(!dependent<WithType, 4>());
++template <class T> consteval info member_type() {
++  return ^^typename T::type;
++}
++static_assert(member_type<WithType>() == ^^int);
++static_assert(member_type<WithType>() != ^^WithType::type);
++static_assert(^^typename WithType::type == ^^int);
++static_assert(^^WithType::type != ^^int);
++
++template <class T> using DependentAlias = T *;
++template <class T> consteval info alias_template() {
++  return ^^const DependentAlias<T>;
++}
++static_assert(alias_template<int>() == ^^int *const);
++
++template <info R> consteval info identity() { return R; }
++template <class T> consteval info dependent_argument() {
++  return identity<^^T *>();
++}
++static_assert(dependent_argument<int>() == ^^int *);
++static_assert(dependent_argument<float>() == ^^float *);
++
++// Reflecting a class template specialization does not require its definition.
++template <class T> struct NotInstantiated {
++  static_assert(sizeof(T) == 0);
++};
++constexpr auto incomplete_specialization = ^^NotInstantiated<int>;
++static_assert(incomplete_specialization == ^^NotInstantiated<int>);
++
++template <int... Ns> constexpr info array_reflections[] = {(^^int[Ns])...};
++static_assert(array_reflections<1, 2>[0] == ^^int[1]);
++static_assert(array_reflections<1, 2>[1] == ^^int[2]);
++
++struct AliasMember { template <class T> using Alias = T; };
++template <class T> consteval info dependent_alias_type() {
++  return ^^typename T::template Alias<int>;
++}
++static_assert(dependent_alias_type<AliasMember>() == ^^int);
++static_assert(^^typename AliasMember::template Alias<int> == ^^int);
++static_assert(^^typename StandardTypes::AliasTemplate<int> == ^^ClassTemplate<int>);
++
++namespace Names { struct Record {}; using Alias = int; }
++namespace Imported { using Names::Record; using Names::Alias; }
++static_assert(^^const Imported::Record == ^^const Names::Record);
++static_assert(^^struct Imported::Record == ^^Names::Record);
++static_assert(^^typename Imported::Alias == ^^int);
++static_assert(^^Imported::Record * == ^^Names::Record *);
++}
++
++namespace ExtensionTypes {
++static_assert(^^_Complex float == ^^float _Complex);
++static_assert(^^_Complex float != ^^_Complex double);
++static_assert(^^_Complex float != ^^float);
++static_assert(^^_BitInt(17) != ^^_BitInt(18));
++static_assert(^^_BitInt(17) != ^^unsigned _BitInt(17));
++static_assert(^^__int128 != ^^long long);
++static_assert(^^__bf16 != ^^float);
++#ifndef _WIN32
++static_assert(^^__float128 != ^^long double);
++#endif
++static_assert(^^__fp16 != ^^_Float16);
++static_assert(^^int (^)(int) != ^^int (*)(int));
++
++using Vector = int __attribute__((vector_size(16)));
++using ExtVector = int __attribute__((ext_vector_type(4)));
++using Matrix = float __attribute__((matrix_type(2, 3)));
++using OtherMatrix = float __attribute__((matrix_type(3, 2)));
++using AS = int __attribute__((address_space(1)));
++using OtherAS = int __attribute__((address_space(2)));
++static_assert(^^Vector != ^^ExtVector);
++static_assert(^^const Vector == ^^const int __attribute__((vector_size(16))));
++static_assert(^^const ExtVector == ^^const int __attribute__((ext_vector_type(4))));
++static_assert(^^const Matrix == ^^const float __attribute__((matrix_type(2, 3))));
++static_assert(^^const Matrix != ^^const OtherMatrix);
++static_assert(^^const AS != ^^const OtherAS);
++static_assert(^^const AS == ^^const int __attribute__((address_space(1))));
++static_assert(^^AS * != ^^int *);
++static_assert(^^int * __restrict != ^^int *);
++
++static_assert(^^_Atomic(int) != ^^int);
++
++Vector vector_value;
++static_assert(^^__typeof__(vector_value) ==
++              ^^int __attribute__((vector_size(16))));
++static_assert(^^__typeof__(vector_value) != ^^Vector);
++int value;
++static_assert(^^__typeof__(value) == ^^int);
++static_assert(^^__typeof_unqual__(value) == ^^int);
++
++template <int N> consteval auto bitint() { return ^^_BitInt(N); }
++static_assert(bitint<17>() == ^^_BitInt(17));
++static_assert(bitint<18>() != ^^_BitInt(17));
++template <class T, int N> consteval auto vector() {
++  return ^^T __attribute__((ext_vector_type(N)));
++}
++static_assert(vector<int, 4>() == ^^int __attribute__((ext_vector_type(4))));
++template <class T, int R, int C> consteval auto matrix() {
++  return ^^T __attribute__((matrix_type(R, C)));
++}
++static_assert(matrix<float, 2, 3>() == ^^float __attribute__((matrix_type(2, 3))));
++}
++
++namespace MicrosoftTypes {
++static_assert(^^int * __ptr32 != ^^int * __ptr64);
++static_assert(^^int * __ptr32 __sptr != ^^int * __ptr32 __uptr);
++static_assert(^^__unaligned int * != ^^int *);
++#ifdef _WIN32
++static_assert(^^void (__stdcall *)(int) == ^^void (__stdcall *)(int));
++#endif
++using Pointer = int * __ptr32;
++static_assert(^^const Pointer == ^^int *const __ptr32);
++template <class T> consteval auto reflect() { return ^^T; }
++static_assert(reflect<Pointer>() == ^^int * __ptr32);
++}
++
++namespace Weird {
++struct Record {};
++using Alias = Record;
++template <unsigned I, class... Ts> consteval info selected() { return ^^Ts...[I]; }
++static_assert(selected<0, Record, int>() == ^^Record);
++static_assert(selected<1, Record, int>() == ^^int);
++static_assert(selected<0, Alias>() == ^^Record);
++template <class... Ts> consteval info first_pointer() { return ^^Ts...[0] *; }
++static_assert(first_pointer<Record, int>() == ^^Record *);
++template <class... Ts> consteval info function_pack() { return ^^void(Ts...); }
++static_assert(function_pack<int, Record>() == ^^void(int, Record));
++template <class T> struct Injected { static constexpr info value = ^^Injected; };
++static_assert(Injected<int>::value == ^^Injected<int>);
++template <class T> consteval info decltype_dependent() { return ^^decltype(T{}); }
++static_assert(decltype_dependent<Record>() == ^^Record);
++template <class T> consteval info typeof_dependent(T value) { return ^^__typeof__(value); }
++static_assert(typeof_dependent(Record{}) == ^^Record);
++static_assert(^^__typeof__(Record) == ^^Record);
++enum class E : unsigned short {};
++static_assert(^^__underlying_type(E) == ^^unsigned short);
++template <class T> consteval info underlying() { return ^^__underlying_type(T); }
++static_assert(underlying<E>() == ^^unsigned short);
++static_assert(^^__remove_reference_t(int &) == ^^int);
++static_assert(^^__decay(int[3]) == ^^int *);
++template <class T, unsigned N> consteval info gnu_vector() {return ^^T __attribute__((vector_size(N)));}
++static_assert(gnu_vector<int, 16>() == ^^int __attribute__((vector_size(16))));
++template <class T, unsigned N> consteval info space() { return ^^T __attribute__((address_space(N))); }
++static_assert(space<int, 1>() == ^^int __attribute__((address_space(1))));
++static_assert(^^int * _Nullable == ^^int *);
++static_assert(^^int __ob_wrap != ^^int __ob_trap);
++
++template <class... Ts> struct List {};
++template <class... Ts> consteval info deduplicated_function() {
++  return ^^List<__builtin_dedup_pack<Ts...>...>;
++}
++static_assert(deduplicated_function<int, Record, int>() == ^^List<int, Record>);
++void adjusted(int values[3], void callback()) {
++  static_assert(^^decltype(values) == ^^int *);
++  static_assert(^^decltype(callback) == ^^void (*)());
++}
++template <class T> struct Deduced { T value; };
++Deduced deduced{3};
++static_assert(^^decltype(deduced) == ^^Deduced<int>);
++static_assert(^^int [[clang::annotate_type("note")]] == ^^int);
++
++// Pack indexing produces types, not aliases.
++static_assert(selected<0, const int>() == ^^const int);
++static_assert(selected<0, int &>() == ^^int &);
++static_assert(selected<0, Alias>() != ^^Alias);
++static_assert(^^int (*)[3] != ^^int *[3]);
++
++// Builtin templates produce types, not aliases.
++static_assert(^^__type_pack_element<0, Alias> == ^^Record);
++template <unsigned I, class... Ts> consteval info builtin_selected() {
++  return ^^__type_pack_element<I, Ts...>;
++}
++static_assert(builtin_selected<0, Alias>() != ^^Alias);
++
++template <class T> consteval info remove_reference() {
++  return ^^__remove_reference_t(T);
++}
++static_assert(remove_reference<Record &>() == ^^Record);
++template <class T> consteval info typeof_type() { return ^^__typeof__(T); }
++static_assert(typeof_type<Record>() == ^^Record);
++
++template <class T> struct Base { using type = T; };
++template <class T> struct Inherited : Base<T> {
++  using typename Base<T>::type;
++  static constexpr info value = ^^const type;
++  // Substitution preserves typename on the resulting UsingType operand.
++  static constexpr info type_value = ^^typename Inherited::type;
++};
++static_assert(Inherited<Record>::value == ^^const Record);
++static_assert(Inherited<Record>::type_value == ^^Record);
++
++static_assert(^^decltype([] {}) != ^^decltype([] {}));
++}
++
++static_assert(f1<info{}>() == info{});
++
++namespace AliasTemplates {
++template <class T> using A = T;
++template <class T> using B = T;
++using Int = int;
++using OrdinaryAlias = A<int>;
++static_assert(^^A<int> == ^^AliasTemplates::A<int>);
++namespace Imported {
++using AliasTemplates::A;
++// A simple-template-id is a type-id, so [expr.reflect]/5.1's restriction on
++// reflection-names found through using-declarations does not apply.
++static_assert(^^A<int> == ^^AliasTemplates::A<int>);
++static_assert(^^const A<int> == ^^const int);
++}
++static_assert(^^Imported::A<int> == ^^A<int>);
++static_assert(^^A<Int> == ^^A<int>);
++static_assert(^^A<int> != ^^int);
++static_assert(^^A<int> != ^^A<float>);
++static_assert(^^A<int> != ^^A<const int>);
++static_assert(^^A<int> != ^^B<int>);
++static_assert(^^A<int> != ^^OrdinaryAlias);
++static_assert(^^typename AliasTemplates::A<int> == ^^int);
++static_assert(^^const A<int> == ^^const int);
++static_assert(^^A<int> * == ^^int *);
++static_assert(^^decltype(static_cast<A<int>>(0)) == ^^int);
++
++template <info R> using Reflection = int;
++static_assert(^^Reflection<^^A<Int>> == ^^Reflection<^^A<int>>);
++static_assert(^^Reflection<^^A<int>> != ^^Reflection<^^int>);
++
++template <class T = int, class U = T> using Defaults = T;
++static_assert(^^Defaults<> == ^^Defaults<int>);
++static_assert(^^Defaults<int> == ^^Defaults<Int, int>);
++static_assert(^^Defaults<int, int> != ^^Defaults<int, float>);
++template <class T = int> using Ignored = int;
++static_assert(^^Ignored<int> != ^^Ignored<float>);
++
++template <unsigned N, unsigned M = N + 1> using Numbers = int;
++static_assert(^^Numbers<1> == ^^Numbers<1, 2>);
++static_assert(^^Numbers<1 + 1> == ^^Numbers<2>);
++static_assert(^^Numbers<2, 3> == ^^Numbers<2u, 3u>);
++static_assert(^^Numbers<1> != ^^Numbers<2>);
++template <bool V> using Boolean = int;
++static_assert(^^Boolean<1> == ^^Boolean<true>);
++template <auto V> using Value = int;
++static_assert(^^Value<1> != ^^Value<1u>);
++
++int object;
++template <int *P> using Pointer = int;
++static_assert(^^Pointer<&object> != ^^Pointer<nullptr>);
++static_assert(^^Pointer<nullptr> == ^^Pointer<static_cast<int *>(nullptr)>);
++struct Key { int value; };
++template <Key K> using Structural = int;
++static_assert(^^Structural<Key{1}> == ^^Structural<Key{0 + 1}>);
++static_assert(^^Structural<Key{1}> != ^^Structural<Key{2}>);
++
++template <class... Ts> using Pack = int;
++static_assert(^^Pack<A<int>, Int> == ^^Pack<int, int>);
++static_assert(^^Pack<int, float> != ^^Pack<float, int>);
++static_assert(^^Pack<> != ^^Pack<int>);
++template <auto... Vs> using Values = int;
++static_assert(^^Values<1 + 1, 3> == ^^Values<2, 3>);
++static_assert(^^Values<1, 2> != ^^Values<1, 2u>);
++template <template <class> class TT> using Template = int;
++static_assert(^^Template<A> == ^^Template<AliasTemplates::A>);
++static_assert(^^Template<A> != ^^Template<B>);
++
++template <class T> struct Owner {
++  template <class U> using Member = int;
++  using Plain = int;
++  static constexpr info plain = ^^Plain;
++  static constexpr info specialized = ^^Member<int>;
++};
++static_assert(Owner<int>::plain != Owner<float>::plain);
++static_assert(Owner<int>::specialized != Owner<float>::specialized);
++static_assert(Owner<int>::plain == ^^Owner<int>::Plain);
++static_assert(Owner<int>::specialized == ^^Owner<int>::Member<int>);
++static_assert(^^Owner<int>::Member<float> != ^^Owner<int>::Member<int>);
++static_assert(^^typename Owner<int>::Member<float> == ^^int);
++
++template <info R> struct Reflected {};
++static_assert(__is_same(Reflected<^^Numbers<1 + 1>>, Reflected<^^Numbers<2>>));
++static_assert(!__is_same(Reflected<^^Ignored<int>>, Reflected<^^Ignored<float>>));
++static_assert(!__is_same(Reflected<^^A<int>>, Reflected<^^int>));
++
++template <class T> consteval info dependent() { return ^^A<T>; }
++static_assert(dependent<int>() == ^^A<int>);
++static_assert(dependent<float>() != ^^A<int>);
++template <class T> consteval info ignored() { return ^^Ignored<T>; }
++static_assert(ignored<int>() == ^^Ignored<int>);
++static_assert(ignored<float>() != ^^Ignored<int>);
++template <unsigned N> consteval info numbers() { return ^^Numbers<N>; }
++static_assert(numbers<2>() == ^^Numbers<1 + 1>);
++template <class... Ts> consteval info pack() { return ^^Pack<Ts...>; }
++static_assert(pack<>() == ^^Pack<>);
++static_assert(pack<Int, float>() == ^^Pack<int, float>);
++template <template <class> class TT> consteval info substituted_template() {
++  return ^^TT<int>;
++}
++static_assert(substituted_template<A>() == ^^A<int>);
++static_assert(substituted_template<B>() != ^^A<int>);
++static_assert(substituted_template<Owner>() == ^^Owner<int>);
++template <template <class> class TT>
++consteval info substituted_template_defaults() { return ^^TT<float>; }
++static_assert(substituted_template_defaults<Defaults>() == ^^Defaults<float, float>);
++
++// The template-template parameter's default overrides the alias's own default.
++template <template <class, class = char> class TT>
++consteval info substituted_parameter_default() { return ^^TT<float>; }
++static_assert(substituted_parameter_default<Defaults>() == ^^Defaults<float, char>);
++
++template <class T> requires (sizeof(T) > 1) using Constrained = int;
++static_assert(^^Constrained<int> != ^^int);
++template <class T> consteval int select()
++  requires (^^Ignored<T> == ^^Ignored<int>) { return 1; }
++template <class T> consteval int select()
++  requires (^^Ignored<T> != ^^Ignored<int>) { return 2; }
++static_assert(select<int>() == 1);
++static_assert(select<float>() == 2);
++
++template <class T> constexpr int profile(Reflected<^^A<T>>) { return 1; }
++template <class T> constexpr int profile(Reflected<^^B<T>>) { return 2; }
++static_assert(profile<int>(Reflected<^^A<int>>{}) == 1);
++static_assert(profile<int>(Reflected<^^B<int>>{}) == 2);
++
++template <class T, class... Ts> using MixedPack = int;
++static_assert(^^MixedPack<int> != ^^MixedPack<int, int>);
++template <class T, class... Ts> consteval info mixed_pack() {
++  return ^^MixedPack<T, Ts...>;
++}
++static_assert(mixed_pack<Int, float, double>() == ^^MixedPack<int, float, double>);
++template <auto... Vs> consteval info values() { return ^^Values<Vs...>; }
++static_assert(values<1 + 1, 3>() == ^^Values<2, 3>);
++template <template <class> class... TTs> using Templates = int;
++static_assert(^^Templates<> != ^^Templates<A>);
++static_assert(^^Templates<A, B> != ^^Templates<B, A>);
++template <template <class> class... TTs> consteval info templates() {
++  return ^^Templates<TTs...>;
++}
++static_assert(templates<>() == ^^Templates<>);
++static_assert(templates<A, B>() == ^^Templates<A, B>);
++
++template <int *P> consteval info pointer() { return ^^Pointer<P>; }
++static_assert(pointer<&object>() == ^^Pointer<&object>);
++static_assert(pointer<nullptr>() == ^^Pointer<nullptr>);
++template <Key K> consteval info structural() { return ^^Structural<K>; }
++static_assert(structural<Key{1}>() == ^^Structural<Key{0 + 1}>);
++template <unsigned I, class... Ts> consteval info indexed() {
++  return ^^Ignored<Ts...[I]>;
++}
++static_assert(indexed<1, int, float>() == ^^Ignored<float>);
++
++template <class... Fs>
++consteval bool check_lambdas(const info (&expected)[sizeof...(Fs)], Fs... fs) {
++  info actual[] = {fs()...};
++  for (unsigned I = 0; I != sizeof...(Fs); ++I)
++    if (actual[I] != expected[I])
++      return false;
++  return true;
++}
++
++template <class... Ts> consteval bool expanded_lambdas() {
++  constexpr info classes[] = {^^StandardTypes::ClassTemplate<Ts>...};
++  constexpr info aliases[] = {^^Ignored<Ts>...};
++  constexpr info types[] = {^^Ts...};
++  constexpr info local_aliases[] = {[] {
++    using Local = Ts;
++    return ^^Local;
++  }()...};
++  static_assert(classes[0] == ^^StandardTypes::ClassTemplate<int>);
++  static_assert(classes[1] == ^^StandardTypes::ClassTemplate<float>);
++  static_assert(aliases[0] == ^^Ignored<int>);
++  static_assert(aliases[1] == ^^Ignored<float>);
++  static_assert(types[0] == ^^int);
++  static_assert(types[1] == ^^float);
++  static_assert(local_aliases[0] != local_aliases[1]);
++  static_assert(local_aliases[0] != ^^int);
++  return check_lambdas(classes,
++                       [] { return ^^StandardTypes::ClassTemplate<Ts>; }...) &&
++         check_lambdas(aliases, [] { return ^^Ignored<Ts>; }...) &&
++         check_lambdas(types, [] { return ^^Ts; }...);
++}
++static_assert(expanded_lambdas<Int, float>());
++
++}
+diff --git a/clang/test/SemaCXX/builtin-metafunctions.cpp b/clang/test/SemaCXX/builtin-metafunctions.cpp
+new file mode 100644
+index 0000000..622135f
+--- /dev/null
++++ b/clang/test/SemaCXX/builtin-metafunctions.cpp
+@@ -0,0 +1,22 @@
++// RUN: %clang_cc1 -std=c++26 -freflection -fsyntax-only %s -verify=metabuiltin
++// RUN: %clang_cc1 -std=c++26 -fsyntax-only %s -verify=nometabuiltin
++// RUN: %clang_cc1 -std=c++23 -fsyntax-only %s -verify=nometabuiltin
++// RUN: %clang_cc1 -x c -std=c23 -fsyntax-only %s -verify=nometabuiltin
++
++// Metafunction builtins are only enabled in C++26 (-freflection enabled).
++
++#if __has_builtin(__builtin_meta_is_type)
++#error has the builtin
++#else
++#error does not have the builtin
++#endif
++// metabuiltin-error@-4 {{has the builtin}}
++// nometabuiltin-error@-3 {{does not have the builtin}}
++
++#if __has_constexpr_builtin(__builtin_meta_is_type)
++#error has the constexpr builtin
++#else
++#error does not have the constexpr builtin
++#endif
++// metabuiltin-error@-4 {{has the constexpr builtin}}
++// nometabuiltin-error@-3 {{does not have the constexpr builtin}}
+diff --git a/clang/test/SemaCXX/reflection-aarch64-types.cpp b/clang/test/SemaCXX/reflection-aarch64-types.cpp
+new file mode 100644
+index 0000000..e6ed34d
+--- /dev/null
++++ b/clang/test/SemaCXX/reflection-aarch64-types.cpp
+@@ -0,0 +1,29 @@
++// RUN: %clang_cc1 -triple aarch64-unknown-linux-gnu -target-feature +sve -mvscale-min=1 -mvscale-max=1 -std=c++26 -freflection -fsyntax-only -verify %s
++// RUN: %clang_cc1 -triple aarch64-unknown-linux-gnu -target-feature +sve -mvscale-min=1 -mvscale-max=1 -std=c++26 -freflection -fexperimental-new-constant-interpreter -fsyntax-only -verify %s
++// expected-no-diagnostics
++
++using Neon = signed char __attribute__((neon_vector_type(16)));
++using NeonPoly = unsigned char __attribute__((neon_polyvector_type(16)));
++static_assert(^^const Neon ==
++              ^^const signed char __attribute__((neon_vector_type(16))));
++static_assert(^^const Neon != ^^const NeonPoly);
++static_assert(^^Neon * != ^^NeonPoly *);
++static_assert(^^__SVInt8_t != ^^__SVUint8_t);
++static_assert(^^__SVInt8_t != ^^__SVInt16_t);
++static_assert(^^__SVInt8_t * != ^^__SVUint8_t *);
++static_assert(^^__SVInt8_t != ^^const __SVInt8_t);
++
++template <class T> consteval auto reflect() { return ^^T; }
++static_assert(reflect<Neon>() ==
++              ^^signed char __attribute__((neon_vector_type(16))));
++static_assert(reflect<__SVInt8_t>() == ^^__typeof__(__SVInt8_t));
++static_assert(reflect<__SVInt8_t>() != ^^__SVInt8_t);
++
++using FixedSve = __SVInt8_t __attribute__((arm_sve_vector_bits(128)));
++using OtherFixedSve = __SVUint8_t __attribute__((arm_sve_vector_bits(128)));
++FixedSve fixed_value;
++static_assert(^^FixedSve != ^^__typeof__(fixed_value));
++static_assert(^^const FixedSve == ^^const __typeof__(fixed_value));
++static_assert(^^FixedSve * != ^^OtherFixedSve *);
++static_assert(^^FixedSve * != ^^__SVInt8_t *);
++static_assert(reflect<FixedSve>() == ^^__typeof__(fixed_value));
+diff --git a/clang/tools/libclang/CIndex.cpp b/clang/tools/libclang/CIndex.cpp
+index 6e30ffd..bf641c2 100644
+--- a/clang/tools/libclang/CIndex.cpp
++++ b/clang/tools/libclang/CIndex.cpp
+@@ -1563,6 +1563,7 @@ bool CursorVisitor::VisitBuiltinTypeLoc(BuiltinTypeLoc TL) {
+ 
+   case BuiltinType::Void:
+   case BuiltinType::NullPtr:
++  case BuiltinType::MetaInfo:
+   case BuiltinType::Dependent:
+ #define IMAGE_TYPE(ImgType, Id, SingletonId, Access, Suffix)                   \
+   case BuiltinType::Id:
+diff --git a/clang/unittests/AST/ASTImporterTest.cpp b/clang/unittests/AST/ASTImporterTest.cpp
+index 503f5da..1e945d1 100644
+--- a/clang/unittests/AST/ASTImporterTest.cpp
++++ b/clang/unittests/AST/ASTImporterTest.cpp
+@@ -696,6 +696,95 @@ TEST_P(ImportType, ImportUsingType) {
+                  cxxNewExpr(hasType(pointerType(pointee(usingType())))))));
+ }
+ 
++struct ImportReflection : ASTImporterOptionSpecificTestBase {
++  std::vector<std::string> getExtraArgs() const override {
++    return {"-Xclang", "-freflection"};
++  }
++};
++
++TEST_P(ImportReflection, ImportMetaInfoBuiltinType) {
++  Decl *FromTU = getTuDecl("using declToImport = decltype(^^int);", Lang_CXX26,
++                           "input.cc");
++  auto *FromTA = FirstDeclMatcher<TypeAliasDecl>().match(
++      FromTU, typeAliasDecl(hasName("declToImport")));
++  ASSERT_TRUE(FromTA);
++
++  const auto *FromBT =
++      FromTA->getUnderlyingType().getCanonicalType()->getAs<BuiltinType>();
++  ASSERT_TRUE(FromBT);
++  ASSERT_EQ(BuiltinType::MetaInfo, FromBT->getKind());
++
++  auto *ToTA = Import(FromTA, Lang_CXX26);
++  ASSERT_TRUE(ToTA);
++  const auto *ToBT =
++      ToTA->getUnderlyingType().getCanonicalType()->getAs<BuiltinType>();
++  ASSERT_TRUE(ToBT);
++  EXPECT_EQ(BuiltinType::MetaInfo, ToBT->getKind());
++}
++
++TEST_P(ImportReflection, ImportReflectionAPValueAsType) {
++  Decl *FromTU = getTuDecl(
++      R"(
++      template <auto R> struct S {};
++      using declToImport = S<^^int>;
++      )",
++      Lang_CXX26, "input.cc");
++  auto *FromTA = FirstDeclMatcher<TypeAliasDecl>().match(
++      FromTU, typeAliasDecl(hasName("declToImport")));
++  ASSERT_TRUE(FromTA);
++
++  auto *ToTA = Import(FromTA, Lang_CXX26);
++  ASSERT_TRUE(ToTA);
++
++  const auto *ToSpec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
++      ToTA->getUnderlyingType()->getAsCXXRecordDecl());
++  ASSERT_TRUE(ToSpec);
++  const TemplateArgumentList &ToArgs = ToSpec->getTemplateArgs();
++  ASSERT_EQ(ToArgs.size(), 1u);
++  const TemplateArgument &ToArg = ToArgs.get(0);
++  ASSERT_EQ(TemplateArgument::StructuralValue, ToArg.getKind());
++
++  const APValue &ToVal = ToArg.getAsStructuralValue();
++  ASSERT_TRUE(ToVal.isReflection());
++  EXPECT_EQ(ReflectionKind::Type, ToVal.getReflectionOperandKind());
++
++  const auto *ToTSI =
++      static_cast<const TypeSourceInfo *>(ToVal.getReflectionOpaqueOperand());
++  ASSERT_TRUE(ToTSI);
++  EXPECT_EQ(ToTA->getASTContext().IntTy.getAsOpaquePtr(),
++            ToTSI->getType().getCanonicalType().getAsOpaquePtr());
++}
++
++TEST_P(ImportReflection, ImportReflectionAPValueAsNullReflection) {
++  Decl *FromTU = getTuDecl(
++      R"(
++      using info = decltype(^^int);
++      template <auto R> struct S {};
++      using declToImport = S<info{}>;
++      )",
++      Lang_CXX26, "input.cc");
++  auto *FromTA = FirstDeclMatcher<TypeAliasDecl>().match(
++      FromTU, typeAliasDecl(hasName("declToImport")));
++  ASSERT_TRUE(FromTA);
++
++  auto *ToTA = Import(FromTA, Lang_CXX26);
++  ASSERT_TRUE(ToTA);
++
++  const auto *ToSpec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
++      ToTA->getUnderlyingType()->getAsCXXRecordDecl());
++  ASSERT_TRUE(ToSpec);
++  const TemplateArgumentList &ToArgs = ToSpec->getTemplateArgs();
++  ASSERT_EQ(ToArgs.size(), 1u);
++  const TemplateArgument &ToArg = ToArgs.get(0);
++  ASSERT_EQ(TemplateArgument::StructuralValue, ToArg.getKind());
++
++  const APValue &ToVal = ToArg.getAsStructuralValue();
++  ASSERT_TRUE(ToVal.isReflection());
++  EXPECT_EQ(ReflectionKind::Null, ToVal.getReflectionOperandKind());
++
++  EXPECT_EQ(ToVal.getReflectionOpaqueOperand(), nullptr);
++}
++
+ TEST_P(ImportDecl, ImportFunctionTemplateDecl) {
+   MatchVerifier<Decl> Verifier;
+   testImport("template <typename T> void declToImport() { };", Lang_CXX03, "",
+@@ -10873,6 +10962,9 @@ INSTANTIATE_TEST_SUITE_P(ParameterizedTests, ImportInjectedClassNameType,
+ INSTANTIATE_TEST_SUITE_P(ParameterizedTests, ImportMatrixType,
+                          DefaultTestValuesForRunOptions);
+ 
++INSTANTIATE_TEST_SUITE_P(ParameterizedTests, ImportReflection,
++                         DefaultTestValuesForRunOptions);
++
+ INSTANTIATE_TEST_SUITE_P(ParameterizedTests, ImportTemplateParmDeclDefaultValue,
+                          DefaultTestValuesForRunOptions);
+ 
+diff --git a/clang/utils/TableGen/ClangBuiltinsEmitter.cpp b/clang/utils/TableGen/ClangBuiltinsEmitter.cpp
+index 22c8152..259df92 100644
+--- a/clang/utils/TableGen/ClangBuiltinsEmitter.cpp
++++ b/clang/utils/TableGen/ClangBuiltinsEmitter.cpp
+@@ -376,6 +376,7 @@ private:
+                                .Case("short", "s")
+                                .Case("sigjmp_buf", "SJ")
+                                .Case("size_t", "z")
++                               .Case("std::meta::info", "r")
+                                .Case("ucontext_t", "K")
+                                .Case("uint8_t", "UBi")
+                                .Case("uint16_t", "UTi")
