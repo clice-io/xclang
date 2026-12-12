@@ -11,13 +11,15 @@ the exact series its build used; the libclang manifest lists them
 A patch comes with the check it was made against (see its README); a new
 LLVM version means checking each again, dropping those upstream took.
 
-## 0022 — C++26 type reflection
+## 0022 — C++26 reflection
 
-With `-std=c++26 -freflection`, Clang passes the flag to the frontend,
-represents reflected types and aliases as `std::meta::info`, and provides
-`std::meta::is_type` in the resource header `<meta>`. The source range
-includes `^^` and AST visitors see the written type. This lets editors
-resolve references inside reflection expressions, including in templates.
+With `-std=c++26 -freflection`, Clang represents types, aliases, namespaces
+and named declarations as `std::meta::info`. The resource header `<meta>`
+provides predicates and queries for types, parents and aliases. A member
+splice keeps both the selected field and the expression that selected it
+so editors can navigate to either declaration. Type and expression splices require
+a non-dependent constant operand. Member splices can defer selection until
+instantiation of a reflection template argument.
 
 The LLVM changes are [#190356](https://github.com/llvm/llvm-project/pull/190356),
 [#211653](https://github.com/llvm/llvm-project/pull/211653),

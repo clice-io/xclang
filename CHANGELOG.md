@@ -8,8 +8,10 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
-- Clang accepts C++26 type and alias reflections with `-std=c++26 -freflection`
-  and provides `std::meta::is_type` through `<meta>`.
+- With `-std=c++26 -freflection`, Clang supports reflecting types, aliases,
+  namespaces and declarations, and splicing constant reflections of types,
+  variables and fields. `<meta>` exposes predicates, `type_of`, `parent_of`
+  and `dealias`.
 
 ## [23.1.6.2](https://github.com/clice-io/xclang/releases/tag/23.1.6.2) — 2026-12-01
 
