@@ -45,12 +45,13 @@ With `-std=c++26 -freflection`, Clang adds the resource directory's
   the C++ resource header search from
   [#237637](https://github.com/llvm/llvm-project/pull/237637). The
   `SemaType.cpp` change is main's.
-- From: those PRs, ported to 23.1.6: the bytecode interpreter, `APValue`'s
+- From: those PRs, ported to 23.1.6 and carried to 23.1.7 unchanged: the bytecode interpreter, `APValue`'s
   storage and serialization adapted to it.
 - The Clang tests exercise parsing, constant evaluation, PCH and code
   generation. The header tests use both constant evaluators.
-- Checked: applies to 23.1.6 with `git apply --check` after the patches
-  before it. Against a clang 23.1.6 built with the series (`-O0`, no
+- Checked: applies to 23.1.7 with `patch -p1 -F0` after the patches
+  before it; 23.1.7 was not built with it here. Against a clang 23.1.6
+  built with the series as it was for 23.1.6 (`-O0`, no
   assertions, only the `clang` target), `llvm-lit` over all of
   `clang/test` gives 17919 passes, 5938 unsupported, 26 expected failures
   and 1086 failures, none in a test of this patch: 1073 run a tool that

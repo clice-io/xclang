@@ -773,7 +773,7 @@ auto result = Err(42);
 /// A reflection argument finds `std::meta` functions unqualified, and
 /// `reflect_constant` reads a constant through a reference.
 /// `import std;` built with `-freflection` exports `std::meta`.
-if (since("23.1.6.3")) {
+if (since("23.1.7.2")) {
   const reflection = write("reflection.cpp", `#include <meta>
 
 struct Point { int x; int y; };
