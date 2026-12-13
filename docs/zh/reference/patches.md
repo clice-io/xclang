@@ -20,6 +20,7 @@ xclang 基于 LLVM 官方发布源码包 `llvm-project-<version>.src.tar.xz` 构
 | [`0019-msvc-exception-copy-ctor-ast`](https://github.com/clice-io/xclang/blob/main/patches/0019-msvc-exception-copy-ctor-ast/README.md) | MSVC 目标平台上，C++20 模块或 PCH 中抛出的类型，在 import 它的文件生成的 catchable type 里保留拷贝构造函数：`std::exception_ptr` 调用它复制异常对象，而不是逐字节复制（[xclang#27](https://github.com/clice-io/xclang/issues/27)） |
 | [`0020-modules-alias-template-ctad`](https://github.com/clice-io/xclang/blob/main/patches/0020-modules-alias-template-ctad/README.md) | C++20 模块导出的别名模板，在同样包含了类模板头文件的导入方中也能推导类模板实参：不再因同一个推导指引出现两次而报推导有歧义（llvm/llvm-project#245967） |
 | [`0021-completion-hook`](https://github.com/clice-io/xclang/blob/main/patches/0021-completion-hook/README.md) | `CodeCompletionHook`：代码补全 consumer 的钩子先于 Sema 进入每个补全入口，可以自己给出补全结果；它还能在 Sema 合并参数类型之前拿到实参的各个候选重载，以及指定初始化器的 `{`。clice 通过它实现补全（[clice#1175](https://github.com/clice-io/clice/issues/1175)） |
+| [`0022-reflection`](https://github.com/clice-io/xclang/blob/main/patches/0022-reflection/README.md) | 在 `-std=c++26 -freflection` 下支持 C++26 反射：`^^` 把类型、别名、命名空间和声明反射为 `std::meta::info`，拼接（splice）可得到类型、变量、成员和模板，反射作为模板实参时也可以，`<meta>` 提供 `std::meta` 的各个查询函数，实参是反射时无需限定即可调用，`consteval` 块可用 `define_aggregate` 补全类的定义；以 `-freflection` 构建的 libc++ `std` 模块导出 `std::meta`；编辑器能在 `^^` 和拼接内部查找引用 |
 
 ## 补丁应用方式
 

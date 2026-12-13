@@ -767,6 +767,56 @@ auto result = Err(42);
   }
 }
 
+/// C++26 reflection (patches/0022): `-freflection` finds `<meta>` in the
+/// resource directory, `^^` reflects a type, an alias, the global namespace
+/// and a field, and splices of them give a type, a variable and a member.
+/// A reflection argument finds `std::meta` functions unqualified, and
+/// `reflect_constant` reads a constant through a reference.
+/// `import std;` built with `-freflection` exports `std::meta`.
+if (since("23.1.6.3")) {
+  const reflection = write("reflection.cpp", `#include <meta>
+
+struct Point { int x; int y; };
+constexpr int answer = 42;
+using Int = int;
+
+static_assert(std::meta::is_type(^^int));
+static_assert(std::meta::is_type_alias(^^Int));
+static_assert(std::meta::dealias(^^Int) == ^^int);
+static_assert(std::meta::is_namespace(^^::));
+static_assert(std::meta::is_nonstatic_data_member(^^Point::y));
+static_assert(std::meta::parent_of(^^Point::y) == ^^Point);
+static_assert(std::meta::type_of(^^answer) == ^^const int);
+static_assert(is_type(^^int) && parent_of(^^Point::x) == ^^Point);
+static_assert(std::meta::reflect_constant(answer) == std::meta::reflect_constant(42));
+
+typename [: ^^Int :] value = [: ^^answer :];
+static_assert(Point{1, 2}.[: ^^Point::y :] == 2);
+`);
+  run(tool("clang++"), ["-std=c++26", "-freflection", "-c", reflection, "-o", path.join(work, "reflection.o")]);
+  const manifest = run(tool("clang++"), ["-print-library-module-manifest-path"])?.trim();
+  if (!manifest || !fs.existsSync(manifest)) {
+    failures.push(`no module manifest for the reflecting std module: ${manifest}`);
+  } else {
+    const std = JSON.parse(fs.readFileSync(manifest, "utf8")).modules.find((m: { "logical-name": string }) => m["logical-name"] === "std");
+    const pcm = path.join(work, "std-reflection.pcm");
+    const flags = ["-std=c++26", "-freflection"];
+    const useMeta = write("use_std_meta.cpp", `import std;
+
+struct Point { int x; int y; };
+
+static_assert(std::meta::nonstatic_data_members_of(^^Point, std::meta::access_context::current()).size() == 2);
+static_assert(identifier_of(^^Point::y) == std::string_view("y"));
+static_assert(std::meta::operators::op_plus == std::meta::op_plus);
+static_assert(std::is_reflection_v<std::meta::info>);
+`);
+    const stdSource = path.resolve(path.dirname(manifest), std["source-path"]);
+    if (run(tool("clang++"), [...flags, "-Wno-reserved-module-identifier", "--precompile", stdSource, "-o", pcm]) !== undefined) {
+      run(tool("clang++"), [...flags, `-fmodule-file=std=${pcm}`, "-fsyntax-only", useMeta]);
+    }
+  }
+}
+
 /// The platform's C++ library (patches/0018, from 23.1.2.11): -stdlib=platform,
 /// and -stdlib=libstdc++, select every target's <triple>-system.cfg, for
 /// each spelling of the triple, and /clang:-stdlib=platform clang-cl's
