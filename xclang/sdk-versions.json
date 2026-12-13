@@ -1958,6 +1958,28 @@
      "size": 50638802,
      "sha256": "b8abfb58309c3caa289371f0378731140722720b89a63ca4e9b92603411cfd19"
     }
+   },
+   "10.0.28000.3231": {
+    "headers": {
+     "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp/10.0.28000.3231/microsoft.windows.sdk.cpp.10.0.28000.3231.nupkg",
+     "size": 160860298,
+     "sha256": "bd4d044d4ebde9841fcb89572f803ecf617f13740c433a87a5c1bab6e275fece"
+    },
+    "x86_64": {
+     "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp.x64/10.0.28000.3231/microsoft.windows.sdk.cpp.x64.10.0.28000.3231.nupkg",
+     "size": 53027586,
+     "sha256": "283f33573d4a2208247400dec0a62b287d7f35777b4cd039ac09500ffc12b020"
+    },
+    "aarch64": {
+     "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp.arm64/10.0.28000.3231/microsoft.windows.sdk.cpp.arm64.10.0.28000.3231.nupkg",
+     "size": 106254880,
+     "sha256": "90e2addb351bdc075567953e025797047782915b3473667b476e71986e089a77"
+    },
+    "x86": {
+     "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp.x86/10.0.28000.3231/microsoft.windows.sdk.cpp.x86.10.0.28000.3231.nupkg",
+     "size": 50657953,
+     "sha256": "f6d56085e58e758e5f65b2a0ad4f3a44ff459647e1eccb2f12316936fc097380"
+    }
    }
   }
  },
@@ -2248,10 +2270,10 @@
     "macos-26-xlarge"
    ],
    "readme": "https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md",
-   "image-version": "20261123.0526.1",
+   "image-version": "20261130.0538.1",
    "xcode": "26.6",
    "sdk": "26.5",
-   "read": "2026-11-29"
+   "read": "2026-12-06"
   },
   "macOS-15": {
    "image": "macOS-15",
@@ -2272,10 +2294,10 @@
     "macos-15-xlarge"
    ],
    "readme": "https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md",
-   "image-version": "20261123.0558.1",
+   "image-version": "20261130.0572.1",
    "xcode": "16.4",
    "sdk": "15.5",
-   "read": "2026-11-29"
+   "read": "2026-12-06"
   },
   "windows-2025-vs2026": {
    "image": "windows-2025-vs2026",

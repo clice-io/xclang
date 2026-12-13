@@ -31,5 +31,5 @@ The patch has clang look under the usual spelling too: for the vendor
   there. The smoke test builds a C program for `arm64-linux-gnu`,
   `arm64-pc-linux-gnu`, `arm64-w64-mingw32`, `arm64-pc-windows-gnu` and
   `arm64-linux-musl` on every host and runs it where the host can. Applies
-  to 23.1.5 and 23.1.6 with `patch -F0` after the patches before it; 23.1.4
-  to 23.1.6 changed none of its files.
+  to 23.1.5, 23.1.6 and 23.1.7 with `patch -F0` after the patches before it;
+  23.1.4 to 23.1.7 changed none of its files.

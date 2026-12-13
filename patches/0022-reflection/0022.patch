@@ -12831,7 +12831,7 @@ index 2a8395e..a8658ca 100644
    if (!E->isInstantiationDependent())
      CheckUnsequencedOperations(E);
 diff --git a/clang/lib/Sema/SemaCodeComplete.cpp b/clang/lib/Sema/SemaCodeComplete.cpp
-index dcb9939..b74d9c3 100644
+index 8a18a54..669c4c1 100644
 --- a/clang/lib/Sema/SemaCodeComplete.cpp
 +++ b/clang/lib/Sema/SemaCodeComplete.cpp
 @@ -44,6 +44,7 @@

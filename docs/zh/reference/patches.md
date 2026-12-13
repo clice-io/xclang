@@ -7,8 +7,6 @@ xclang 基于 LLVM 官方发布源码包 `llvm-project-<version>.src.tar.xz` 构
 | 补丁 | 修改内容 |
 |---|---|
 | [`0001-sema-partial-ordering-depth`](https://github.com/clice-io/xclang/blob/main/patches/0001-sema-partial-ordering-depth/README.md) | 偏序关系按模板自身的嵌套深度推导：在类模板内触发代码补全不再导致 clang 崩溃（[clice#701](https://github.com/clice-io/clice/issues/701)） |
-| [`0002-completion-unresolved-member-base`](https://github.com/clice-io/xclang/blob/main/patches/0002-completion-unresolved-member-base/README.md) | 当 Sema 无法解析基表达式的类类型时，成员访问代码补全仍会报告其上下文 |
-| [`0003-completion-context-base-expr`](https://github.com/clice-io/xclang/blob/main/patches/0003-completion-context-base-expr/README.md) | 新增 `CodeCompletionContext::getBaseExpr`，返回源码中书写的成员访问基表达式 |
 | [`0004-windows-driver-setup-api-mingw`](https://github.com/clice-io/xclang/blob/main/patches/0004-windows-driver-setup-api-mingw/README.md) | 让 MinGW 编译的 clang 与 MSVC 编译版本一样，通过 Setup API 查找 Visual Studio 2017 及更高版本（[clice#714](https://github.com/clice-io/clice/issues/714)） |
 | [`0007-lld-macho-empty-section-unwind`](https://github.com/clice-io/xclang/blob/main/patches/0007-lld-macho-empty-section-unwind/README.md) | 当空节中的符号与某个函数共用同一地址时，ld64.lld 仍保留这个函数的栈展开条目：使单条 clang 命令链接的 ThinLTO 程序在 arm64 macOS 上能够正常捕获异常 |
 | [`0008-preprocessed-raw-string-lines`](https://github.com/clice-io/xclang/blob/main/patches/0008-preprocessed-raw-string-lines/README.md) | `clang -E` 将原始字符串字面量中的 CRLF 换行符按其实际语义写为 `\n` 并准确统计行数：编译预处理输出时（如 xmake 等构建缓存），能够得到相同的字符串内容与行号 |

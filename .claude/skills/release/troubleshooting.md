@@ -32,7 +32,7 @@ once the run has finished. Lines that say it:
 
 | line | from |
 |---|---|
-| `HTTP 502: Server Error (https://api.github.com/...)`, `HTTP 500`, `HTTP 504` | gh: GitHub's API or release downloads |
+| `HTTP 502: Server Error (https://api.github.com/...)`, `HTTP 500`, `HTTP 504`, `error connecting to api.github.com` | gh: GitHub's API or release downloads |
 | `error: https://github.com/clice-io/xclang/releases/download/...: HTTP 502` | tests/lib/archives.ts |
 | `WARNING: Download from https://github.com/.../rules_java-9.1.0.tar.gz failed: class java.io.IOException GET returned 500 Internal Server Error` (rules_swift, bazel-skylib, an xclang asset alike) | Bazel's downloader, from GitHub |
 | `##[error]Unable to download artifact(s): Connect Timeout Error` (or `: Server Error`), `Failed to CreateArtifact: Unable to make request: ENOTFOUND` | actions/download-artifact, upload-artifact |
@@ -176,7 +176,7 @@ followed by the next revision, never replaced.
 | `release`: `the draft's commit ... is not in main's history` | nothing | its pull request merges it (a merge commit) first |
 | `release`, `channels` (curl) | the release | `gh run rerun <run> --failed`: the rerun takes it as published (`<v>: published by a try before`) |
 | `release`, `The release served`: `.../SHA256SUMS: HTTP 404 ten minutes after the release was published` | the release | GitHub does not serve the new release's downloads yet; the jobs after it waited (test-cmake once got a 404 37 s after publishing, published.yml 43337413575). Check `curl -sSIL -o /dev/null -w '%{http_code}' <url>`, then rerun |
-| a test job: `error: https://github.com/clice-io/xclang/releases/download/<v>/SHA256SUMS: HTTP 404` right after publishing | the release | as the line above, in a run before `The release served` existed: rerun the failed jobs |
+| a test job: `error: https://github.com/clice-io/xclang/releases/download/<v>/SHA256SUMS: HTTP 404` right after publishing | the release | as the line above; even after `The release served` sees 200 on one runner, another runner can still briefly get 404 right after publishing (`published.yml` 47741604507, 16 s after 23.1.7.1 was published): rerun the failed jobs |
 | `bazel` (test-bazel.yml with the release) | the release, conda (independent) | transient: rerun; a test's bug: fix on main, published.yml by hand from main; the module's bug: the tag's module is what bazel.clice.io would get, so the next revision. `bazel-registry`, `latest`, `examples` wait for it |
 | `bazel-registry` (clice-io/bazel's action) | the release, conda | its log: the token (`UPLOAD_BAZEL`), the registry's pull request; rerun. Not published twice: a run sees the version on bazel.clice.io |
 | `cmake` | the release, others | as `bazel`; `latest` waits for it |
