@@ -8,10 +8,13 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
-- With `-std=c++26 -freflection`, Clang supports reflecting types, aliases,
-  namespaces and declarations, and splicing constant reflections of types,
-  variables and fields. `<meta>` exposes predicates, `type_of`, `parent_of`
-  and `dealias`.
+- **C++26 reflection** (patch **0022**). Enable `-std=c++26 -freflection`
+  to inspect declarations with `^^` and `<meta>`, splice selected members
+  and templates into expressions, and generate aggregates in `consteval`
+  blocks. Editors can navigate to the selector and the selected member.
+  A reflection argument finds the functions of `std::meta` unqualified,
+  and libc++'s `std` module built with `-freflection` exports `std::meta`:
+  `import std;` replaces `#include <meta>`.
 
 ## [23.1.6.2](https://github.com/clice-io/xclang/releases/tag/23.1.6.2) — 2026-12-01
 
