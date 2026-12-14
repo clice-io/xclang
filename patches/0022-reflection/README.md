@@ -35,6 +35,17 @@ With `-std=c++26 -freflection`, Clang adds the resource directory's
   arguments. On Microsoft targets, xclang uses a custom `$R` encoding.
   Object reflections retain the path to the subobject, so two equal
   values at different array indices name distinct specializations.
+- Use `-freflection-latest` to enable reflection and all five extensions.
+  With `-freflection`, select extensions individually with
+  `-fparameter-reflection`, `-fannotation-attributes`,
+  `-fattribute-reflection`, `-fentity-proxy-reflection` and
+  `-fexpansion-statements`. The same options apply when building the
+  `std` module and compiling its importers.
+- `reflect_invoke` evaluates a call from reflected arguments.
+  `define_enum` and `define_unscoped_enum` complete forward declarations.
+  `std::define_static_array` materializes a range for use in `template for`.
+  `std::define_encoded_static_string` converts UTF-8 to the requested
+  character type.
 
 - Upstream: [#190356](https://github.com/llvm/llvm-project/pull/190356),
   [#211653](https://github.com/llvm/llvm-project/pull/211653),
@@ -43,27 +54,16 @@ With `-std=c++26 -freflection`, Clang adds the resource directory's
   aliases from the proposed
   [#232074](https://github.com/llvm/llvm-project/pull/232074/commits/1382316cd5d5609cd9a55067e5bb7f1fb1d6cd47);
   the C++ resource header search from
-  [#237637](https://github.com/llvm/llvm-project/pull/237637). The
-  `SemaType.cpp` change is main's.
-- From: those PRs, ported to 23.1.6 and carried to 23.1.7 unchanged: the bytecode interpreter, `APValue`'s
-  storage and serialization adapted to it.
+  [#237637](https://github.com/llvm/llvm-project/pull/237637).
+- The extensions draw on [Bloomberg's clang-p2996](https://github.com/bloomberg/clang-p2996/tree/9794ab9e4f182e1d97e44a68b944ad364a7d4c9e).
+  Both constant evaluators use the same reflection queries and `APValue`
+  representation.
 - The Clang tests exercise parsing, constant evaluation, PCH and code
   generation. The header tests use both constant evaluators.
-- Checked: applies to 23.1.7 with `patch -p1 -F0` after the patches
-  before it; 23.1.7 was not built with it here. Against a clang 23.1.6
-  built with the series as it was for 23.1.6 (`-O0`, no
-  assertions, only the `clang` target), `llvm-lit` over all of
-  `clang/test` gives 17919 passes, 5938 unsupported, 26 expected failures
-  and 1086 failures, none in a test of this patch: 1073 run a tool that
-  build lacks (`c-index-test`, `clang-scan-deps`, `opt` and others), 8
-  need `llvm-ifs`, 4 overflow the 8 MiB stack of the `-O0` build and pass
-  with `ulimit -s unlimited`, and `Format/docs_updated.test` compares the
-  docs with the `clang-format` on `PATH`. `AllClangUnitTests` passes
-  27156 tests and skips 5. libc++'s `std` module precompiles with and without
-  `-freflection`, and a source with `import std;` alone enumerates
-  fields, calls a metafunction unqualified, splices and defines an
-  aggregate. The smoke test compiles a `<meta>` source and that importer;
-  run on a release tree carrying that clang, its headers and the module
-  sources, both compile, and the 33 checks that fail are the ones that
-  build cannot pass: 32 AArch64 compiles, its only target being X86, and
-  mimalloc.
+- The 23.1.7 build exercises the reflection tests for modules, PCH and
+  constant evaluation. The integration case uses parameter names, default
+  arguments, annotations and field iteration with both constant evaluators
+  through `<meta>` and with the default evaluator through `import std;`.
+  Unscoped enumerators retain their enclosing namespace membership.
+  A default-initialized scalar reflection follows the usual scalar rules.
+  Use `std::meta::info{}` for a null reflection.
