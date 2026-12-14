@@ -14,7 +14,10 @@ the [patches](docs/en/reference/patches.md) of its tag.
   blocks. Editors can navigate to the selector and the selected member.
   A reflection argument finds the functions of `std::meta` unqualified,
   and libc++'s `std` module built with `-freflection` exports `std::meta`:
-  `import std;` replaces `#include <meta>`.
+  `import std;` replaces `#include <meta>`. Use `-freflection-latest` to
+  enable parameter reflection, annotations, attribute reflection, entity
+  proxies and `template for`. The `<meta>` APIs also support invoking
+  reflected functions and defining enumerations.
 
 ## [23.1.7.1](https://github.com/clice-io/xclang/releases/tag/23.1.7.1) — 2026-12-06
 
