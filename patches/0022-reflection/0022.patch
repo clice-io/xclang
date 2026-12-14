@@ -115,7 +115,7 @@ index acbd922ba5..01cc70083a 100644
      assert(isAbsent() && "Bad state change");
      new ((void *)(char *)&Data) AddrLabelDiffData();
 diff --git a/clang/include/clang/AST/ASTContext.h b/clang/include/clang/AST/ASTContext.h
-index c21a907b95..076447cc20 100644
+index c21a907b95..35bf001462 100644
 --- a/clang/include/clang/AST/ASTContext.h
 +++ b/clang/include/clang/AST/ASTContext.h
 @@ -97,6 +97,7 @@ class CXXABI;
@@ -126,7 +126,15 @@ index c21a907b95..076447cc20 100644
  class DiagnosticsEngine;
  class DynTypedNodeList;
  class Expr;
-@@ -1353,6 +1354,15 @@ public:
+@@ -584,6 +585,7 @@ private:
+   friend class ASTWriter;
+   template <class> friend class serialization::AbstractTypeReader;
+   friend class CXXRecordDecl;
++  void discardRecordLayouts(const RecordDecl *Record);
+   friend class IncrementalParser;
+
+   /// A mapping to contain the template or declaration that
+@@ -1353,6 +1355,15 @@ public:
    CanQualType BFloat16Ty;
    CanQualType Float16Ty; // C11 extension ISO/IEC TS 18661-3
    CanQualType VoidPtrTy, NullPtrTy;
@@ -142,16 +150,16 @@ index c21a907b95..076447cc20 100644
    CanQualType DependentTy, OverloadTy, BoundMemberTy, UnresolvedTemplateTy,
        UnknownAnyTy;
    CanQualType BuiltinFnTy;
-@@ -2099,7 +2109,9 @@ public:
+@@ -2099,7 +2110,9 @@ public:
    QualType getObjCObjectPointerType(QualType OIT) const;
- 
+
    /// C23 feature and GCC extension.
 -  QualType getTypeOfExprType(Expr *E, TypeOfKind Kind) const;
 +  QualType getTypeOfExprType(Expr *E, TypeOfKind Kind,
 +                             const ASTTemplateArgumentListInfo *Args = nullptr,
 +                             QualType Spliced = {}) const;
    QualType getTypeOfType(QualType QT, TypeOfKind Kind) const;
- 
+
    QualType getReferenceQualifiedType(const Expr *e) const;
 diff --git a/clang/include/clang/AST/BuiltinTypes.def b/clang/include/clang/AST/BuiltinTypes.def
 index 444be4311a..ee2f3f0365 100644
@@ -919,10 +927,10 @@ index 0000000000..b85ec569de
 +#endif
 diff --git a/clang/include/clang/AST/ReflectionCallbacks.h b/clang/include/clang/AST/ReflectionCallbacks.h
 new file mode 100644
-index 0000000000..09735283cd
+index 0000000000..a2530f2081
 --- /dev/null
 +++ b/clang/include/clang/AST/ReflectionCallbacks.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,77 @@
 +#ifndef LLVM_CLANG_AST_REFLECTIONCALLBACKS_H
 +#define LLVM_CLANG_AST_REFLECTIONCALLBACKS_H
 +
@@ -967,6 +975,12 @@ index 0000000000..09735283cd
 +                                     SourceLocation)>
 +      Invoke;
 +  std::function<bool(EnumDecl *, ArrayRef<const FieldDecl *>, SourceLocation)> DefineEnum;
++  struct PendingEnum {
++    EnumDecl *Decl;
++    SmallVector<EnumConstantDecl *, 8> Members;
++    unsigned Positive, Negative;
++  };
++  SmallVectorImpl<PendingEnum> *PendingEnums = nullptr;
 +  bool InDiagnosticEvaluation = false;
 +  SmallVectorImpl<CXXRecordDecl *> *PendingAggregates = nullptr;
 +  std::function<bool(CXXRecordDecl *, ArrayRef<const FieldDecl *>, SourceLocation)>
@@ -988,6 +1002,7 @@ index 0000000000..09735283cd
 +  std::function<bool(QualType, QualType)> CanExtract;
 +  std::function<APValue(const TemplateParamObjectDecl *, QualType)>
 +      ConvertTemplateObject;
++  std::function<const FunctionDecl *(const FunctionDecl *)> ParameterScope;
 +};
 +
 +}
@@ -1146,10 +1161,10 @@ index e2168d0a00..fc03553145 100644
  }
  
 diff --git a/clang/include/clang/Basic/Attr.td b/clang/include/clang/Basic/Attr.td
-index 2c62f46d44..76dd1f40ac 100644
+index 2c62f46d44..4688f5817a 100644
 --- a/clang/include/clang/Basic/Attr.td
 +++ b/clang/include/clang/Basic/Attr.td
-@@ -1022,6 +1022,21 @@ def InferredNoReturn : InheritableAttr {
+@@ -1022,6 +1022,22 @@ def InferredNoReturn : InheritableAttr {
    let Documentation = [InternalOnly];
  }
  
@@ -1163,7 +1178,8 @@ index 2c62f46d44..76dd1f40ac 100644
 +
 +def ReflectedAttribute : Attr {
 +  let Spellings = [];
-+  let Args = [StringArgument<"Scope">, StringArgument<"Arguments">];
++  let Args = [StringArgument<"Scope">, StringArgument<"Token">,
++              StringArgument<"Arguments">];
 +  let SemaHandler = 0;
 +  let Documentation = [InternalOnly];
 +}
@@ -1622,21 +1638,21 @@ index 2cb79b6ba2..bd8b606690 100644
    "TU local entity %0 is exposed">,
    InGroup<DiagGroup<"TU-local-entity-exposure">>;
 diff --git a/clang/include/clang/Basic/Features.def b/clang/include/clang/Basic/Features.def
-index f0a9c4889e..c15ee31b61 100644
+index f0a9c4889e..022366ab59 100644
 --- a/clang/include/clang/Basic/Features.def
 +++ b/clang/include/clang/Basic/Features.def
 @@ -377,6 +377,12 @@ EXTENSION(matrix_types_scalar_division, true)
  EXTENSION(cxx_attributes_on_using_declarations, LangOpts.CPlusPlus11)
  EXTENSION(datasizeof, LangOpts.CPlusPlus)
- 
+
 +FEATURE(expansion_statements, LangOpts.ExpansionStatements)
 +FEATURE(annotation_attributes, LangOpts.AnnotationAttributes)
-+FEATURE(attribute_reflection, LangOpts.AttributeReflection)
-+FEATURE(entity_proxy_reflection, LangOpts.EntityProxyReflection)
++FEATURE(attribute_reflection, LangOpts.Reflection && LangOpts.AttributeReflection)
++FEATURE(entity_proxy_reflection, LangOpts.Reflection && LangOpts.EntityProxyReflection)
 +FEATURE(reflection_latest, LangOpts.ReflectionLatest)
 +FEATURE(parameter_reflection, LangOpts.Reflection && LangOpts.ParameterReflection)
  FEATURE(cxx_abi_relative_vtable, LangOpts.CPlusPlus && LangOpts.RelativeCXXABIVTables)
- 
+
  FEATURE(clang_atomic_attributes, true)
 diff --git a/clang/include/clang/Basic/LangOptions.def b/clang/include/clang/Basic/LangOptions.def
 index 1fb491a54a..88a0baee0c 100644
@@ -2133,7 +2149,7 @@ index 9849ea6b39..b8f19b7add 100644
        const ASTTemplateArgumentListInfo *ASTTemplArgList);
  
 diff --git a/clang/lib/AST/APValue.cpp b/clang/lib/AST/APValue.cpp
-index fd51584f56..2a5f4b0430 100644
+index fd51584f56..9ab62af7f0 100644
 --- a/clang/lib/AST/APValue.cpp
 +++ b/clang/lib/AST/APValue.cpp
 @@ -11,6 +11,7 @@
@@ -2172,7 +2188,7 @@ index fd51584f56..2a5f4b0430 100644
      return false;
    case Struct:
    case Union:
-@@ -480,6 +488,118 @@ static void profileIntValue(llvm::FoldingSetNodeID &ID, const llvm::APInt &V) {
+@@ -480,6 +488,128 @@ static void profileIntValue(llvm::FoldingSetNodeID &ID, const llvm::APInt &V) {
      ID.AddInteger((uint32_t)V.extractBitsAsZExtValue(std::min(32u, N - I), I));
  }
  
@@ -2214,6 +2230,16 @@ index fd51584f56..2a5f4b0430 100644
 +  ID.AddBoolean(F->isBitField());
 +  if (F->isBitField())
 +    ID.AddInteger(F->getBitWidthValue());
++  const auto &Specs = F->getASTContext().EnumeratorSpecs;
++  auto Spec = Specs.find(F);
++  ID.AddBoolean(Spec != Specs.end());
++  if (Spec != Specs.end()) {
++    ID.AddBoolean(Spec->second != nullptr);
++    if (auto *Value = Spec->second) {
++      profileTypeReflection(ID, Value->getType());
++      Value->getValue().getInt().Profile(ID);
++    }
++  }
 +}
 +
 +bool clang::isSameReflection(ReflectionKind LHSKind, const void *LHS,
@@ -2291,7 +2317,7 @@ index fd51584f56..2a5f4b0430 100644
  void APValue::Profile(llvm::FoldingSetNodeID &ID) const {
    // Note that our profiling assumes that only APValues of the same type are
    // ever compared. As a result, we don't consider collisions that could only
-@@ -624,6 +744,9 @@ void APValue::Profile(llvm::FoldingSetNodeID &ID) const {
+@@ -624,6 +754,9 @@ void APValue::Profile(llvm::FoldingSetNodeID &ID) const {
      for (const CXXRecordDecl *D : getMemberPointerPath())
        ID.AddPointer(D);
      return;
@@ -2301,7 +2327,7 @@ index fd51584f56..2a5f4b0430 100644
    }
  
    llvm_unreachable("Unknown APValue kind!");
-@@ -967,10 +1090,59 @@ void APValue::printPretty(raw_ostream &Out, const PrintingPolicy &Policy,
+@@ -967,10 +1100,59 @@ void APValue::printPretty(raw_ostream &Out, const PrintingPolicy &Policy,
      Out << " - ";
      Out << "&&" << getAddrLabelDiffRHS()->getLabel()->getName();
      return;
@@ -2361,7 +2387,7 @@ index fd51584f56..2a5f4b0430 100644
  std::string APValue::getAsString(const ASTContext &Ctx, QualType Ty) const {
    std::string Result;
    llvm::raw_string_ostream Out(Result);
-@@ -1160,6 +1332,48 @@ LinkageInfo LinkageComputer::getLVForValue(const APValue &V,
+@@ -1160,6 +1342,48 @@ LinkageInfo LinkageComputer::getLVForValue(const APValue &V,
    case APValue::Matrix:
      break;
  
@@ -2411,12 +2437,12 @@ index fd51584f56..2a5f4b0430 100644
      // Even for an inline function, it's not reasonable to treat a difference
      // between the addresses of labels as an external value.
 diff --git a/clang/lib/AST/ASTContext.cpp b/clang/lib/AST/ASTContext.cpp
-index 95a1836f99..fdd4bbf685 100644
+index 95a1836f99..af16379eb8 100644
 --- a/clang/lib/AST/ASTContext.cpp
 +++ b/clang/lib/AST/ASTContext.cpp
 @@ -11,6 +11,7 @@
  //===----------------------------------------------------------------------===//
- 
+
  #include "clang/AST/ASTContext.h"
 +#include "clang/AST/ReflectionCallbacks.h"
  #include "ByteCode/Context.h"
@@ -2425,13 +2451,13 @@ index 95a1836f99..fdd4bbf685 100644
 @@ -1511,6 +1512,9 @@ void ASTContext::InitBuiltinTypes(const TargetInfo &Target,
    // nullptr type (C++0x 2.14.7)
    InitBuiltinType(NullPtrTy,           BuiltinType::NullPtr);
- 
+
 +  // std::meta::info type (C++26 21.4.1)
 +  InitBuiltinType(MetaInfoTy, BuiltinType::MetaInfo);
 +
    // half type (OpenCL 6.1.1.1) / ARM NEON __fp16
    InitBuiltinType(HalfTy, BuiltinType::Half);
- 
+
 @@ -1925,8 +1929,10 @@ CharUnits ASTContext::getDeclAlign(const Decl *D, bool ForAlignof) const {
      // (as we're expected to) constrain that by the alignment of the type.
      if (const auto *Field = dyn_cast<FieldDecl>(VD)) {
@@ -2443,9 +2469,49 @@ index 95a1836f99..fdd4bbf685 100644
 +          Align = std::min(Align, Pack->getAlignment());
 +      } else if (!Parent->isInvalidDecl()) {
          const ASTRecordLayout &Layout = getASTRecordLayout(Parent);
- 
+
          // Start with the record's overall alignment.
-@@ -2366,6 +2372,12 @@ TypeInfo ASTContext::getTypeInfoImpl(const Type *T) const {
+@@ -2089,6 +2095,39 @@ unsigned ASTContext::getTypeAlignIfKnown(QualType T,
+   return 0;
+ }
+
++void ASTContext::discardRecordLayouts(const RecordDecl *Record) {
++  llvm::SmallPtrSet<const Decl *, 8> Affected;
++  Affected.insert(Record->getCanonicalDecl());
++  auto DependsOnRecord = [&](QualType T) {
++    auto *D = getBaseElementType(T)->getAsRecordDecl();
++    return D && Affected.contains(D->getCanonicalDecl());
++  };
++  size_t Count;
++  do {
++    Count = Affected.size();
++    for (auto [D, Layout] : ASTRecordLayouts) {
++      if (!Layout || Affected.contains(D->getCanonicalDecl()))
++        continue;
++      auto *CXX = dyn_cast<CXXRecordDecl>(D);
++      if (llvm::any_of(D->fields(), [&](const FieldDecl *F) {
++            return DependsOnRecord(F->getType());
++          }) ||
++          (CXX && llvm::any_of(CXX->bases(), [&](const CXXBaseSpecifier &B) {
++            return DependsOnRecord(B.getType());
++          })))
++        Affected.insert(D->getCanonicalDecl());
++    }
++  } while (Affected.size() != Count);
++  ASTRecordLayouts.remove_if([&](const auto &Entry) {
++    if (!Entry.second || !Affected.contains(Entry.first->getCanonicalDecl()))
++      return false;
++    const_cast<ASTRecordLayout *>(Entry.second)->Destroy(*this);
++    return true;
++  });
++  MemoizedTypeInfo.clear();
++  MemoizedUnadjustedAlign.clear();
++}
++
+ TypeInfo ASTContext::getTypeInfo(const Type *T) const {
+   TypeInfoMap::iterator I = MemoizedTypeInfo.find(T);
+   if (I != MemoizedTypeInfo.end())
+@@ -2366,6 +2405,12 @@ TypeInfo ASTContext::getTypeInfoImpl(const Type *T) const {
        Width = Target->getPointerWidth(LangAS::Default);
        Align = Target->getPointerAlign(LangAS::Default);
        break;
@@ -2458,15 +2524,15 @@ index 95a1836f99..fdd4bbf685 100644
      case BuiltinType::ObjCId:
      case BuiltinType::ObjCClass:
      case BuiltinType::ObjCSel:
-@@ -3568,6 +3580,7 @@ static void encodeTypeForFunctionPointerAuth(const ASTContext &Ctx,
+@@ -3568,6 +3613,7 @@ static void encodeTypeForFunctionPointerAuth(const ASTContext &Ctx,
      case BuiltinType::VectorPair:
      case BuiltinType::DMR1024:
      case BuiltinType::DMR2048:
 +    case BuiltinType::MetaInfo:
        OS << "?";
        return;
- 
-@@ -6702,12 +6715,14 @@ QualType ASTContext::getObjCInterfaceType(const ObjCInterfaceDecl *Decl,
+
+@@ -6702,12 +6748,14 @@ QualType ASTContext::getObjCInterfaceType(const ObjCInterfaceDecl *Decl,
  /// multiple declarations that refer to "typeof(x)" all contain different
  /// DeclRefExpr's. This doesn't effect the type checker, since it operates
  /// on canonical type's (which are always unique).
@@ -2482,10 +2548,10 @@ index 95a1836f99..fdd4bbf685 100644
 -    DependentTypeOfExprType::Profile(ID, *this, tofExpr,
 -                                     Kind == TypeOfKind::Unqualified);
 +    DependentTypeOfExprType::Profile(ID, *this, tofExpr, Kind, Args);
- 
+
      void *InsertPos = nullptr;
      DependentTypeOfExprType *Canon =
-@@ -6716,18 +6731,20 @@ QualType ASTContext::getTypeOfExprType(Expr *tofExpr, TypeOfKind Kind) const {
+@@ -6716,18 +6764,20 @@ QualType ASTContext::getTypeOfExprType(Expr *tofExpr, TypeOfKind Kind) const {
        // We already have a "canonical" version of an identical, dependent
        // typeof(expr) type. Use that as our canonical type.
        toe = new (*this, alignof(TypeOfExprType)) TypeOfExprType(
@@ -2510,7 +2576,7 @@ index 95a1836f99..fdd4bbf685 100644
    }
    Types.push_back(toe);
    return QualType(toe, 0);
-@@ -7662,6 +7679,8 @@ static bool isSameQualifier(const NestedNameSpecifier X,
+@@ -7662,6 +7712,8 @@ static bool isSameQualifier(const NestedNameSpecifier X,
    case NestedNameSpecifier::Kind::Namespace: {
      auto [NamespaceX, PrefixX] = X.getAsNamespaceAndPrefix();
      auto [NamespaceY, PrefixY] = Y.getAsNamespaceAndPrefix();
@@ -2519,7 +2585,7 @@ index 95a1836f99..fdd4bbf685 100644
      if (!declaresSameEntity(NamespaceX->getNamespace(),
                              NamespaceY->getNamespace()))
        return false;
-@@ -7958,6 +7977,8 @@ bool ASTContext::isSameEntity(const NamedDecl *X, const NamedDecl *Y) const {
+@@ -7958,6 +8010,8 @@ bool ASTContext::isSameEntity(const NamedDecl *X, const NamedDecl *Y) const {
    // Namespace alias definitions with the same target match.
    if (const auto *NAX = dyn_cast<NamespaceAliasDecl>(X)) {
      const auto *NAY = cast<NamespaceAliasDecl>(Y);
@@ -2527,8 +2593,8 @@ index 95a1836f99..fdd4bbf685 100644
 +      return NAX->getCanonicalDecl() == NAY->getCanonicalDecl();
      return NAX->getNamespace()->Equals(NAY->getNamespace());
    }
- 
-@@ -9325,6 +9346,7 @@ static char getObjCEncodingForPrimitiveType(const ASTContext *C,
+
+@@ -9325,6 +9379,7 @@ static char getObjCEncodingForPrimitiveType(const ASTContext *C,
      case BuiltinType::OCLReserveID:
      case BuiltinType::OCLSampler:
      case BuiltinType::Dependent:
@@ -2536,7 +2602,7 @@ index 95a1836f99..fdd4bbf685 100644
  #define PPC_VECTOR_TYPE(Name, Id, Size) \
      case BuiltinType::Id:
  #include "clang/Basic/PPCTypes.def"
-@@ -12826,6 +12848,9 @@ static QualType DecodeTypeFromStr(const char *&Str, const ASTContext &Context,
+@@ -12826,6 +12881,9 @@ static QualType DecodeTypeFromStr(const char *&Str, const ASTContext &Context,
    case 'M':
      Type = Context.getObjCSuperType();
      break;
@@ -2547,7 +2613,7 @@ index 95a1836f99..fdd4bbf685 100644
      Type = Context.getBuiltinVaListType();
      assert(!Type.isNull() && "builtin va list type not initialized!");
 diff --git a/clang/lib/AST/ASTImporter.cpp b/clang/lib/AST/ASTImporter.cpp
-index d743717ad4..f237f50dba 100644
+index d743717ad4..43211a7a78 100644
 --- a/clang/lib/AST/ASTImporter.cpp
 +++ b/clang/lib/AST/ASTImporter.cpp
 @@ -686,6 +686,7 @@ namespace clang {
@@ -2576,7 +2642,7 @@ index d743717ad4..f237f50dba 100644
 +    return Spliced.takeError();
 +  return Ctx.getTypeOfExprType(*ToExprOrErr, T->getKind(), Args, *Spliced);
  }
- 
+
  ExpectedType ASTNodeImporter::VisitTypeOfType(const TypeOfType *T) {
 @@ -3028,8 +3040,9 @@ ExpectedDecl ASTNodeImporter::VisitNamespaceAliasDecl(NamespaceAliasDecl *D) {
    auto ToNamespaceLoc = importChecked(Err, D->getNamespaceLoc());
@@ -2588,7 +2654,7 @@ index d743717ad4..f237f50dba 100644
 +  auto ToNamespace = importChecked(Err, D->getAliasedNamespace());
    if (Err)
      return std::move(Err);
- 
+
 @@ -3040,6 +3053,9 @@ ExpectedDecl ASTNodeImporter::VisitNamespaceAliasDecl(NamespaceAliasDecl *D) {
        ToD, D, Importer.getToContext(), DC, ToNamespaceLoc, ToAliasLoc,
        ToIdentifier, ToQualifierLoc, ToTargetNameLoc, ToNamespace))
@@ -2596,26 +2662,95 @@ index d743717ad4..f237f50dba 100644
 +  ToD->setSpliceOperand(ToSplice);
 +  if (auto *Name = D->getDependentName())
 +    ToD->setDependentName(Importer.Import(Name));
- 
+
    ToD->setLexicalDeclContext(LexicalDC);
    LexicalDC->addDeclInternal(ToD);
-@@ -5609,6 +5625,7 @@ ExpectedDecl ASTNodeImporter::VisitUsingDirectiveDecl(UsingDirectiveDecl *D) {
+@@ -4428,6 +4444,33 @@ ASTNodeImporter::VisitCXXDeductionGuideDecl(CXXDeductionGuideDecl *D) {
+ }
+
+ ExpectedDecl ASTNodeImporter::VisitFieldDecl(FieldDecl *D) {
++  const auto &Specs = D->getASTContext().EnumeratorSpecs;
++  if (auto It = Specs.find(D); It != Specs.end()) {
++    auto &Ctx = Importer.getToContext();
++    Error Err = Error::success();
++    auto Name = importChecked(Err, D->getDeclName());
++    auto Start = importChecked(Err, D->getBeginLoc());
++    auto Loc = importChecked(Err, D->getLocation());
++    auto T = importChecked(Err, D->getType());
++    auto TSI = importChecked(Err, D->getTypeSourceInfo());
++    const UnnamedGlobalConstantDecl *Value = nullptr;
++    if (auto *From = It->second) {
++      auto VT = importChecked(Err, From->getType());
++      auto V = importChecked(Err, From->getValue());
++      if (Err)
++        return std::move(Err);
++      Value = Ctx.getUnnamedGlobalConstantDecl(VT, V);
++    }
++    if (Err)
++      return std::move(Err);
++    auto *Field = FieldDecl::Create(
++        Ctx, Ctx.buildImplicitRecord("__meta_enumerator_spec"), Start, Loc,
++        Name.getAsIdentifierInfo(), T, TSI, nullptr, false, ICIS_NoInit);
++    Importer.MapImported(D, Field);
++    Ctx.EnumeratorSpecs[Field] = Value;
++    return Field;
++  }
++
+   // Import the major distinguishing characteristics of a variable.
+   DeclContext *DC, *LexicalDC;
+   DeclarationName Name;
+@@ -5020,6 +5063,23 @@ ExpectedDecl ASTNodeImporter::VisitParmVarDecl(ParmVarDecl *D) {
+   if (Err)
+     return std::move(Err);
+
++  auto &Ctx = Importer.getToContext();
++  auto *Backing = D->getASTContext().ParameterVariables.lookup(D);
++  FunctionDecl *Owner = nullptr;
++  const ParmVarDecl *First = nullptr;
++  if (Backing) {
++    Owner = importChecked(Err, const_cast<FunctionDecl *>(
++        cast<FunctionDecl>(Backing->getDeclContext())));
++    if (Err)
++      return std::move(Err);
++    First = Owner->getCanonicalDecl()->getParamDecl(D->getFunctionScopeIndex());
++    if (auto *Param = Ctx.ReflectedParameters.lookup(First)) {
++      Importer.MapImported(D, Param);
++      return Param;
++    }
++    DC = Owner;
++  }
++
+   ParmVarDecl *ToParm;
+   if (GetImportedOrCreateDecl(ToParm, D, Importer.getToContext(), DC,
+                               ToInnerLocStart, ToLocation,
+@@ -5042,6 +5102,10 @@ ExpectedDecl ASTNodeImporter::VisitParmVarDecl(ParmVarDecl *D) {
+                          D->getFunctionScopeIndex());
+   }
+
++  if (Owner) {
++    Ctx.ReflectedParameters[First] = ToParm;
++    Ctx.ParameterVariables[ToParm] = Owner->getParamDecl(D->getFunctionScopeIndex());
++  }
+   return ToParm;
+ }
+
+@@ -5609,6 +5673,7 @@ ExpectedDecl ASTNodeImporter::VisitUsingDirectiveDecl(UsingDirectiveDecl *D) {
      return ToComAncestorOrErr.takeError();
- 
+
    Error Err = Error::success();
 +  auto *ToSplice = importChecked(Err, D->getSpliceOperand());
    auto ToNominatedNamespace = importChecked(Err, D->getNominatedNamespace());
    auto ToUsingLoc = importChecked(Err, D->getUsingLoc());
    auto ToNamespaceKeyLocation =
-@@ -5627,6 +5644,7 @@ ExpectedDecl ASTNodeImporter::VisitUsingDirectiveDecl(UsingDirectiveDecl *D) {
+@@ -5627,6 +5692,7 @@ ExpectedDecl ASTNodeImporter::VisitUsingDirectiveDecl(UsingDirectiveDecl *D) {
                                ToNominatedNamespace, *ToComAncestorOrErr))
      return ToUsingDir;
- 
+
 +  ToUsingDir->setSpliceOperand(ToSplice);
    ToUsingDir->setLexicalDeclContext(LexicalDC);
    LexicalDC->addDeclInternal(ToUsingDir);
- 
-@@ -7919,6 +7937,7 @@ ExpectedStmt ASTNodeImporter::VisitDeclRefExpr(DeclRefExpr *E) {
+
+@@ -7919,6 +7985,7 @@ ExpectedStmt ASTNodeImporter::VisitDeclRefExpr(DeclRefExpr *E) {
    auto ToTemplateKeywordLoc = importChecked(Err, E->getTemplateKeywordLoc());
    auto ToDecl = importChecked(Err, E->getDecl());
    auto ToLocation = importChecked(Err, E->getLocation());
@@ -2623,8 +2758,8 @@ index d743717ad4..f237f50dba 100644
    auto ToType = importChecked(Err, E->getType());
    if (Err)
      return std::move(Err);
-@@ -7943,8 +7962,9 @@ ExpectedStmt ASTNodeImporter::VisitDeclRefExpr(DeclRefExpr *E) {
- 
+@@ -7943,8 +8010,9 @@ ExpectedStmt ASTNodeImporter::VisitDeclRefExpr(DeclRefExpr *E) {
+
    auto *ToE = DeclRefExpr::Create(
        Importer.getToContext(), ToQualifierLoc, ToTemplateKeywordLoc, ToDecl,
 -      E->refersToEnclosingVariableOrCapture(), ToLocation, ToType,
@@ -2635,10 +2770,10 @@ index d743717ad4..f237f50dba 100644
    if (E->hadMultipleCandidates())
      ToE->setHadMultipleCandidates(true);
    ToE->setIsImmediateEscalating(E->isImmediateEscalating());
-@@ -8861,6 +8881,42 @@ ExpectedStmt ASTNodeImporter::VisitCXXBoolLiteralExpr(CXXBoolLiteralExpr *E) {
+@@ -8861,6 +8929,42 @@ ExpectedStmt ASTNodeImporter::VisitCXXBoolLiteralExpr(CXXBoolLiteralExpr *E) {
                                      *ToTypeOrErr, *ToLocationOrErr);
  }
- 
+
 +ExpectedStmt ASTNodeImporter::VisitCXXReflectExpr(CXXReflectExpr *E) {
 +  Error Err = Error::success();
 +  auto ToOperatorLoc = importChecked(Err, E->getOperatorLoc());
@@ -2678,7 +2813,7 @@ index d743717ad4..f237f50dba 100644
  ExpectedStmt ASTNodeImporter::VisitMemberExpr(MemberExpr *E) {
    Error Err = Error::success();
    auto ToBase = importChecked(Err, E->getBase());
-@@ -8868,6 +8924,7 @@ ExpectedStmt ASTNodeImporter::VisitMemberExpr(MemberExpr *E) {
+@@ -8868,6 +8972,7 @@ ExpectedStmt ASTNodeImporter::VisitMemberExpr(MemberExpr *E) {
    auto ToQualifierLoc = importChecked(Err, E->getQualifierLoc());
    auto ToTemplateKeywordLoc = importChecked(Err, E->getTemplateKeywordLoc());
    auto ToMemberDecl = importChecked(Err, E->getMemberDecl());
@@ -2686,10 +2821,10 @@ index d743717ad4..f237f50dba 100644
    auto ToType = importChecked(Err, E->getType());
    auto ToDecl = importChecked(Err, E->getFoundDecl().getDecl());
    auto ToName = importChecked(Err, E->getMemberNameInfo().getName());
-@@ -8889,11 +8946,13 @@ ExpectedStmt ASTNodeImporter::VisitMemberExpr(MemberExpr *E) {
+@@ -8889,11 +8994,13 @@ ExpectedStmt ASTNodeImporter::VisitMemberExpr(MemberExpr *E) {
      ResInfo = &ToTAInfo;
    }
- 
+
 -  return MemberExpr::Create(Importer.getToContext(), ToBase, E->isArrow(),
 +  auto *Result = MemberExpr::Create(Importer.getToContext(), ToBase, E->isArrow(),
                              ToOperatorLoc, ToQualifierLoc, ToTemplateKeywordLoc,
@@ -2699,12 +2834,12 @@ index d743717ad4..f237f50dba 100644
 +  Result->setSpliceOperand(ToSplice);
 +  return Result;
  }
- 
+
  ExpectedStmt
-@@ -8967,10 +9026,15 @@ ExpectedStmt ASTNodeImporter::VisitCXXDependentScopeMemberExpr(
+@@ -8967,10 +9074,15 @@ ExpectedStmt ASTNodeImporter::VisitCXXDependentScopeMemberExpr(
            ImportDeclarationNameLoc(E->getMemberNameInfo(), ToMemberNameInfo))
      return std::move(Err);
- 
+
 -  return CXXDependentScopeMemberExpr::Create(
 +  auto *Splice = importChecked(Err, E->getSpliceOperand());
 +  if (Err)
@@ -2716,18 +2851,18 @@ index d743717ad4..f237f50dba 100644
 +  Result->setSpliceOperand(Splice);
 +  return Result;
  }
- 
+
  ExpectedStmt
-@@ -9051,7 +9115,7 @@ ASTNodeImporter::VisitUnresolvedLookupExpr(UnresolvedLookupExpr *E) {
+@@ -9051,7 +9163,7 @@ ASTNodeImporter::VisitUnresolvedLookupExpr(UnresolvedLookupExpr *E) {
      else
        return ToDOrErr.takeError();
- 
+
 -  if (E->hasExplicitTemplateArgs()) {
 +  if (E->hasExplicitTemplateArgs() || E->getSpliceOperand()) {
      TemplateArgumentListInfo ToTAInfo;
      if (Error Err = ImportTemplateArgumentListInfo(
          E->getLAngleLoc(), E->getRAngleLoc(), E->template_arguments(),
-@@ -9065,11 +9129,17 @@ ASTNodeImporter::VisitUnresolvedLookupExpr(UnresolvedLookupExpr *E) {
+@@ -9065,11 +9177,17 @@ ASTNodeImporter::VisitUnresolvedLookupExpr(UnresolvedLookupExpr *E) {
      const bool KnownDependent =
          (E->getDependence() & ExprDependence::TypeValue) ==
          ExprDependence::TypeValue;
@@ -2747,12 +2882,12 @@ index d743717ad4..f237f50dba 100644
 +      To->setSpliceOperand(ToSplice, *ToTemplateKeywordLocOrErr);
 +    return To;
    }
- 
+
    return UnresolvedLookupExpr::Create(
-@@ -9121,10 +9191,16 @@ ASTNodeImporter::VisitUnresolvedMemberExpr(UnresolvedMemberExpr *E) {
+@@ -9121,10 +9239,16 @@ ASTNodeImporter::VisitUnresolvedMemberExpr(UnresolvedMemberExpr *E) {
        return ToBaseOrErr.takeError();
    }
- 
+
 -  return UnresolvedMemberExpr::Create(
 +  auto *ToSplice = importChecked(Err, E->getSpliceOperand());
 +  if (Err)
@@ -2765,19 +2900,19 @@ index d743717ad4..f237f50dba 100644
 +    To->setSpliceOperand(ToSplice, ToTemplateKeywordLoc);
 +  return To;
  }
- 
+
  ExpectedStmt ASTNodeImporter::VisitCallExpr(CallExpr *E) {
-@@ -10307,15 +10383,21 @@ ASTImporter::Import(NestedNameSpecifierLoc FromNNS) {
+@@ -10307,15 +10431,21 @@ ASTImporter::Import(NestedNameSpecifierLoc FromNNS) {
        if (Error Err = importInto(ToLocalBeginLoc, NNS.getLocalBeginLoc()))
          return std::move(Err);
- 
+
 -      if (Kind != NestedNameSpecifier::Kind::Global)
 -        if (Error Err = importInto(ToLocalEndLoc, NNS.getLocalEndLoc()))
 -          return std::move(Err);
 +      if (Error Err = importInto(ToLocalEndLoc, NNS.getLocalEndLoc()))
 +        return std::move(Err);
      }
- 
+
 +    ParenExpr *Splice = nullptr;
 +    if (auto *From = NNS.getSpliceOperand()) {
 +      auto To = Import(From);
@@ -2791,18 +2926,18 @@ index d743717ad4..f237f50dba 100644
 -                     ToLocalBeginLoc, ToLocalEndLoc);
 +                     ToLocalBeginLoc, ToLocalEndLoc, Splice);
        break;
- 
+
      case NestedNameSpecifier::Kind::Type: {
-@@ -10329,7 +10411,7 @@ ASTImporter::Import(NestedNameSpecifierLoc FromNNS) {
+@@ -10329,7 +10459,7 @@ ASTImporter::Import(NestedNameSpecifierLoc FromNNS) {
      }
- 
+
      case NestedNameSpecifier::Kind::Global:
 -      Builder.MakeGlobal(getToContext(), ToLocalBeginLoc);
 +      Builder.MakeGlobal(getToContext(), ToLocalEndLoc, Splice);
        break;
- 
+
      case NestedNameSpecifier::Kind::MicrosoftSuper: {
-@@ -10871,7 +10953,7 @@ ASTNodeImporter::ImportAPValue(const APValue &FromValue) {
+@@ -10871,7 +11001,7 @@ ASTNodeImporter::ImportAPValue(const APValue &FromValue) {
      }
      break;
    }
@@ -2811,7 +2946,7 @@ index d743717ad4..f237f50dba 100644
      APValue::LValueBase Base;
      QualType FromElemTy;
      if (FromValue.getLValueBase()) {
-@@ -10942,6 +11024,57 @@ ASTNodeImporter::ImportAPValue(const APValue &FromValue) {
+@@ -10942,6 +11072,57 @@ ASTNodeImporter::ImportAPValue(const APValue &FromValue) {
      } else
        Result.setLValue(Base, Offset, APValue::NoLValuePath{},
                         FromValue.isNullPointer());
@@ -3339,7 +3474,7 @@ index 201679017c..01872d1fa6 100644
  // Read opcode arguments
  //===----------------------------------------------------------------------===//
 diff --git a/clang/lib/AST/ByteCode/InterpBuiltin.cpp b/clang/lib/AST/ByteCode/InterpBuiltin.cpp
-index 70717720c5..143fab078f 100644
+index 70717720c5..9ee2168752 100644
 --- a/clang/lib/AST/ByteCode/InterpBuiltin.cpp
 +++ b/clang/lib/AST/ByteCode/InterpBuiltin.cpp
 @@ -9,6 +9,8 @@
@@ -3354,7 +3489,7 @@ index 70717720c5..143fab078f 100644
 @@ -4670,6 +4672,40 @@ static bool interp__builtin_ia32_bmac(InterpState &S, CodePtr OpPC,
    return true;
  }
- 
+
 +static std::optional<Pointer> findReflectedLocal(InterpState &S,
 +                                                 const VarDecl *VD) {
 +  for (auto *F = S.Current; F; F = F->Caller) {
@@ -3392,9 +3527,9 @@ index 70717720c5..143fab078f 100644
  bool InterpretBuiltin(InterpState &S, CodePtr OpPC, const CallExpr *Call,
                        uint32_t BuiltinID) {
    const ASTContext &ASTCtx = S.getASTContext();
-@@ -4688,6 +4724,259 @@ bool InterpretBuiltin(InterpState &S, CodePtr OpPC, const CallExpr *Call,
+@@ -4688,6 +4724,285 @@ bool InterpretBuiltin(InterpState &S, CodePtr OpPC, const CallExpr *Call,
    BuiltinID = ConvertBuiltinIDToX86BuiltinID(ASTCtx, BuiltinID);
- 
+
    const InterpFrame *Frame = S.Current;
 +  if (ASTCtx.BuiltinInfo.isReflectionMetafunctionBuiltin(BuiltinID)) {
 +    APValue Result, Extra;
@@ -3420,7 +3555,7 @@ index 70717720c5..143fab078f 100644
 +        if (!V)
 +          return S.diagnoseInvalidMetaQuery(Call, BuiltinID);
 +        using Source = State::ConstantSource;
-+        auto Origin = Ptr.isTemporary() ? Source::Value : Source::NamedObject;
++        auto Origin = Ptr.isTemporary() ? Source::Value : Source::LValue;
 +        if (!S.evaluateReflectedValue(Call, BuiltinID, QT, *V, Result, Origin))
 +          return false;
 +      }
@@ -3443,8 +3578,12 @@ index 70717720c5..143fab078f 100644
 +    }
 +    if (BuiltinID == Builtin::BI__builtin_meta_data_member_spec) {
 +      bool NUA = static_cast<bool>(S.Stk.pop<Boolean>());
-+      int Width = static_cast<int>(S.Stk.pop<Integral<32, true>>());
-+      int Align = static_cast<int>(S.Stk.pop<Integral<32, true>>());
++      APSInt WidthArg, AlignArg;
++      if (!popToAPSInt(S, Call->getArg(3), WidthArg) ||
++          !popToAPSInt(S, Call->getArg(2), AlignArg))
++        return false;
++      int Width = WidthArg.getSExtValue();
++      int Align = AlignArg.getSExtValue();
 +      auto Ptr = S.Stk.pop<Pointer>().expand();
 +      auto Type = S.Stk.pop<Reflect>().toAPValue(ASTCtx);
 +      std::optional<std::string> Name;
@@ -3471,6 +3610,45 @@ index 70717720c5..143fab078f 100644
 +                                  Result.getReflectionOpaqueOperand()));
 +      return true;
 +    }
++    auto ReadLocal = [&](const VarDecl *VD, const State::LocalBinding &Binding,
++                         std::optional<Pointer> Ptr, APValue &R) {
++      if (!Ptr)
++        return S.diagnoseInactiveLocal(Call, VD);
++      QualType T = VD->getType().getNonReferenceType();
++      if (auto *Source = Binding.Source) {
++        if (auto *Field = Binding.Field) {
++          if (Binding.Base)
++            for (auto *B : Binding.Base->path()) {
++              auto *Entry = Ptr->getRecord()->getBase(B->getType());
++              if (!Entry)
++                return Invalid(S, OpPC);
++              *Ptr = Ptr->atField(Entry->Offset);
++            }
++          *Ptr = Ptr->atField(Ptr->getRecord()->getField(Field)->Offset);
++          if (Field->getType()->isReferenceType())
++            *Ptr = Ptr->deref<Pointer>();
++        } else {
++          if (!T->isConstantArrayType())
++            return Invalid(S, OpPC);
++          *Ptr = Ptr->atIndex(Binding.Index).narrow();
++        }
++        T = Source->getType();
++      }
++      std::optional<APValue> V;
++      if (T->isArrayType() || T->isFunctionType()) {
++        if (T->isArrayType())
++          *Ptr = Ptr->atIndex(0).narrow();
++        V = Ptr->toAPValue(ASTCtx);
++        T = ASTCtx.getDecayedType(T);
++      } else {
++        if (!CheckLoad(S, OpPC, *Ptr))
++          return false;
++        V = Ptr->toRValue(S.getContext(), T);
++      }
++      if (!V || !S.reflectConstant(T, *V, R, State::ConstantSource::LValue))
++        return S.diagnoseInvalidMetaQuery(Call, BuiltinID);
++      return true;
++    };
 +    if (BuiltinID == Builtin::BI__builtin_meta_reflect_invoke ||
 +        BuiltinID == Builtin::BI__builtin_meta_define_enum ||
 +        BuiltinID == Builtin::BI__builtin_meta_define_aggregate ||
@@ -3480,7 +3658,10 @@ index 70717720c5..143fab078f 100644
 +      using Index = Integral<32, false>;
 +      bool RequireScoped = BuiltinID == Builtin::BI__builtin_meta_define_enum &&
 +                           static_cast<bool>(S.Stk.pop<Boolean>());
-+      unsigned Count = static_cast<unsigned>(S.Stk.pop<Index>());
++      APSInt CountArg;
++      if (!popToAPSInt(S, Call->getArg(2), CountArg))
++        return false;
++      unsigned Count = CountArg.getZExtValue();
 +      auto Ptr = S.Stk.pop<Pointer>();
 +      auto Type = S.Stk.pop<Reflect>();
 +      SmallVector<APValue> Members;
@@ -3490,7 +3671,14 @@ index 70717720c5..143fab078f 100644
 +          return false;
 +        if (!P->isBlockPointer())
 +          return Invalid(S, OpPC);
-+        Members.push_back(P->deref<Reflect>().toAPValue(ASTCtx));
++        APValue Arg = P->deref<Reflect>().toAPValue(ASTCtx);
++        if (BuiltinID == Builtin::BI__builtin_meta_reflect_invoke) {
++          State::LocalBinding Binding;
++          if (auto *VD = S.reflectedLocal(Arg, &Binding))
++            if (!ReadLocal(VD, Binding, findReflectedLocal(S, VD), Arg))
++              return false;
++        }
++        Members.push_back(std::move(Arg));
 +      }
 +      if (!S.evaluateMetaRange(BuiltinID, Call, Type.toAPValue(ASTCtx), Members,
 +                               Result, RequireScoped))
@@ -3507,8 +3695,12 @@ index 70717720c5..143fab078f 100644
 +        S.Stk.pop<Pointer>();
 +      else if (Call->getArg(1)->getType()->isMetaInfoType())
 +        Extra = S.Stk.pop<Reflect>().toAPValue(ASTCtx);
-+      else
-+        Extra = APValue(S.Stk.pop<Integral<32, false>>().toAPSInt());
++      else {
++        APSInt Arg;
++        if (!popToAPSInt(S, Call->getArg(1), Arg))
++          return false;
++        Extra = APValue(std::move(Arg));
++      }
 +    }
 +    APValue R = S.Stk.pop<Reflect>().toAPValue(ASTCtx);
 +    if (BuiltinID == Builtin::BI__builtin_meta_object_of ||
@@ -3540,39 +3732,8 @@ index 70717720c5..143fab078f 100644
 +          S.Stk.push<Pointer>(std::move(*Ptr));
 +          return true;
 +        }
-+        QualType T = VD->getType().getNonReferenceType();
-+        if (auto *Source = Binding.Source) {
-+          if (auto *Field = Binding.Field) {
-+            if (Binding.Base)
-+              for (auto *B : Binding.Base->path()) {
-+                auto *Entry = Ptr->getRecord()->getBase(B->getType());
-+                if (!Entry)
-+                  return Invalid(S, OpPC);
-+                *Ptr = Ptr->atField(Entry->Offset);
-+              }
-+            *Ptr = Ptr->atField(Ptr->getRecord()->getField(Field)->Offset);
-+            if (Field->getType()->isReferenceType())
-+              *Ptr = Ptr->deref<Pointer>();
-+          } else {
-+            if (!T->isConstantArrayType())
-+              return Invalid(S, OpPC);
-+            *Ptr = Ptr->atIndex(Binding.Index).narrow();
-+          }
-+          T = Source->getType();
-+        }
-+        std::optional<APValue> V;
-+        if (T->isArrayType() || T->isFunctionType()) {
-+          if (T->isArrayType())
-+            *Ptr = Ptr->atIndex(0).narrow();
-+          V = Ptr->toAPValue(ASTCtx);
-+          T = ASTCtx.getDecayedType(T);
-+        } else {
-+          if (!CheckLoad(S, OpPC, *Ptr))
-+            return false;
-+          V = Ptr->toRValue(S.getContext(), T);
-+        }
-+        if (!V || !S.reflectConstant(T, *V, R, State::ConstantSource::LValue))
-+          return S.diagnoseInvalidMetaQuery(Call, BuiltinID);
++        if (!ReadLocal(VD, Binding, Ptr, R))
++          return false;
 +      }
 +    }
 +    bool Source = BuiltinID == Builtin::BI__builtin_meta_source_location;
@@ -4032,13 +4193,13 @@ index e62b772720..ca377c25ab 100644
        addDiag(CallRange.getBegin(), diag::note_constexpr_call_here)
            << Out.str() << CallRange;
 diff --git a/clang/lib/AST/ByteCode/State.h b/clang/lib/AST/ByteCode/State.h
-index df3afdf8cb..de568b56ac 100644
+index df3afdf8cb..7b11e7ae34 100644
 --- a/clang/lib/AST/ByteCode/State.h
 +++ b/clang/lib/AST/ByteCode/State.h
 @@ -84,6 +84,49 @@ public:
        : Ctx(ASTCtx), EvalStatus(EvalStatus) {}
    virtual ~State();
- 
+
 +  struct LocalBinding {
 +    const Expr *Source = nullptr;
 +    const CastExpr *Base = nullptr;
@@ -4048,7 +4209,7 @@ index df3afdf8cb..de568b56ac 100644
 +  bool diagnoseInactiveLocal(const CallExpr *Call, const VarDecl *VD);
 +  const VarDecl *reflectedLocal(const APValue &R, LocalBinding *Binding = nullptr);
 +  static QualType reflectedConstantType(const APValue &R);
-+  enum class ConstantSource { Value, LValue, NamedObject };
++  enum class ConstantSource { Value, LValue };
 +  bool evaluateReflectedValue(const CallExpr *Call, unsigned ID, QualType T,
 +                              const APValue &V, APValue &Result,
 +                              ConstantSource Source);
@@ -4088,17 +4249,17 @@ index df3afdf8cb..de568b56ac 100644
 @@ -199,12 +242,13 @@ private:
    /// fold (not just why it's not strictly a constant expression)?
    bool HasFoldFailureDiagnostic = false;
- 
+
 -  void addCallStack(unsigned Limit);
 +  void addCallStack(unsigned Limit, const Expr *WrittenCall);
- 
+
    PartialDiagnostic &addDiag(SourceLocation Loc, diag::kind DiagId);
- 
+
    OptionalDiagnostic diag(SourceLocation Loc, diag::kind DiagId,
 -                          unsigned ExtraNotes, bool IsCCEDiag);
 +                          unsigned ExtraNotes, bool IsCCEDiag,
 +                          const Expr *WrittenCall = nullptr);
- 
+
    /// Should we continue evaluation after encountering undefined behavior?
    bool keepEvaluatingAfterUndefinedBehavior() const;
 diff --git a/clang/lib/AST/ComputeDependence.cpp b/clang/lib/AST/ComputeDependence.cpp
@@ -4252,16 +4413,17 @@ index 5a76a726cd..91c2c54f30 100644
  
  TagDecl *TagDecl::getDefinition() const {
 diff --git a/clang/lib/AST/DeclCXX.cpp b/clang/lib/AST/DeclCXX.cpp
-index 0573cdf959..4d14ea97d5 100644
+index 0573cdf959..7f50312744 100644
 --- a/clang/lib/AST/DeclCXX.cpp
 +++ b/clang/lib/AST/DeclCXX.cpp
-@@ -130,6 +130,31 @@ CXXRecordDecl::CXXRecordDecl(Kind K, TagKind TK, const ASTContext &C,
+@@ -130,6 +130,25 @@ CXXRecordDecl::CXXRecordDecl(Kind K, TagKind TK, const ASTContext &C,
        DefinitionData(PrevDecl ? PrevDecl->DefinitionData
                                : nullptr) {}
- 
+
 +void CXXRecordDecl::discardInjectedDefinition() {
 +  assert(isImplicit() && getDefinition() == this && getPreviousDecl());
 +  ASTContext &Ctx = getASTContext();
++  Ctx.discardRecordLayouts(this);
 +  auto *Previous = getPreviousDecl();
 +  auto *Latest = getMostRecentDecl();
 +  if (Latest == this)
@@ -4275,13 +4437,6 @@ index 0573cdf959..4d14ea97d5 100644
 +  RedeclLink = LatestDeclLink(Ctx);
 +  for (auto *D : Previous->redecls())
 +    cast<CXXRecordDecl>(D)->DefinitionData = nullptr;
-+  const Type *TypeForLayout = Ctx.getCanonicalTagType(Previous).getTypePtr();
-+  auto UsesLayout = [TypeForLayout](const auto &Entry) {
-+    return Entry.first->getBaseElementTypeUnsafe()
-+               ->getCanonicalTypeUnqualified().getTypePtr() == TypeForLayout;
-+  };
-+  Ctx.MemoizedTypeInfo.remove_if(UsesLayout);
-+  Ctx.MemoizedUnadjustedAlign.remove_if(UsesLayout);
 +}
 +
  CXXRecordDecl *CXXRecordDecl::Create(const ASTContext &C, TagKind TK,
@@ -4580,7 +4735,7 @@ index 7ba3071668..422042db6b 100644
  using namespace clang;
  /// Values returned by __builtin_classify_type, chosen to match the values
 diff --git a/clang/lib/AST/ExprConstant.cpp b/clang/lib/AST/ExprConstant.cpp
-index 120af89a93..4b35d03da8 100644
+index 120af89a93..95398b6b95 100644
 --- a/clang/lib/AST/ExprConstant.cpp
 +++ b/clang/lib/AST/ExprConstant.cpp
 @@ -37,7 +37,9 @@
@@ -4619,12 +4774,12 @@ index 120af89a93..4b35d03da8 100644
  #include "llvm/ADT/SmallBitVector.h"
 @@ -605,6 +614,7 @@ namespace {
      void describe(llvm::raw_ostream &OS) const override;
- 
+
      Frame *getCaller() const override { return Caller; }
 +    const Expr *getCallExpr() const override { return CallExpr; }
      SourceRange getCallRange() const override { return CallRange; }
      const FunctionDecl *getCallee() const override { return Callee; }
- 
+
 @@ -1775,6 +1785,9 @@ static bool EvaluateAsRValue(EvalInfo &Info, const Expr *E, APValue &Result);
  static std::optional<uint64_t>
  EvaluateBuiltinStrLen(const Expr *E, EvalInfo &Info,
@@ -4632,13 +4787,13 @@ index 120af89a93..4b35d03da8 100644
 +static std::optional<uint64_t>
 +ReadBuiltinString(const Expr *E, EvalInfo &Info, LValue &String,
 +                  std::string *StringResult);
- 
+
  /// Evaluate an integer or fixed point expression into an APResult.
  static bool EvaluateFixedPointOrInteger(const Expr *E, APFixedPoint &Result,
 @@ -2173,17 +2186,17 @@ enum class CheckEvaluationResultKind {
    FullyInitialized,
  };
- 
+
 -/// Materialized temporaries that we've already checked to determine if they're
 -/// initializsed by a constant expression.
 -using CheckedTemporaries =
@@ -4647,7 +4802,7 @@ index 120af89a93..4b35d03da8 100644
 +  QualType ResultType;
 +  llvm::SmallPtrSet<const MaterializeTemporaryExpr *, 8> Temporaries;
 +};
- 
+
  static bool CheckEvaluationResult(CheckEvaluationResultKind CERK,
                                    EvalInfo &Info, SourceLocation DiagLoc,
                                    QualType Type, const APValue &Value,
@@ -4655,7 +4810,7 @@ index 120af89a93..4b35d03da8 100644
                                    const FieldDecl *SubobjectDecl,
 -                                  CheckedTemporaries &CheckedTemps);
 +                                  EvaluationResultCheck &Check);
- 
+
  /// Check that this reference or pointer core constant expression is a valid
  /// value for an address or reference constant expression. Return true if we
 @@ -2191,7 +2204,7 @@ static bool CheckEvaluationResult(CheckEvaluationResultKind CERK,
@@ -4665,10 +4820,10 @@ index 120af89a93..4b35d03da8 100644
 -                                          CheckedTemporaries &CheckedTemps) {
 +                                          EvaluationResultCheck &Check) {
    bool IsReferenceType = Type->isReferenceType();
- 
+
    APValue::LValueBase Base = LVal.getLValueBase();
 @@ -2199,6 +2212,12 @@ static bool CheckLValueConstantExpression(EvalInfo &Info, SourceLocation Loc,
- 
+
    const Expr *BaseE = Base.dyn_cast<const Expr *>();
    const ValueDecl *BaseVD = Base.dyn_cast<const ValueDecl*>();
 +  if (Info.getLangOpts().Reflection && (BaseVD || BaseE) &&
@@ -4677,7 +4832,7 @@ index 120af89a93..4b35d03da8 100644
 +        << getType(Base) << Check.ResultType;
 +    return false;
 +  }
- 
+
    // Additional restrictions apply in a template argument. We only enforce the
    // C++20 restrictions here; additional syntactic and semantic restrictions
 @@ -2327,7 +2346,7 @@ static bool CheckLValueConstantExpression(EvalInfo &Info, SourceLocation Loc,
@@ -4755,7 +4910,7 @@ index 120af89a93..4b35d03da8 100644
          ++BaseIndex;
        }
 @@ -2494,7 +2521,7 @@ static bool CheckEvaluationResult(CheckEvaluationResultKind CERK,
- 
+
        if (!CheckEvaluationResult(CERK, Info, DiagLoc, I->getType(),
                                   Value.getStructField(I->getFieldIndex()), Kind,
 -                                 I, CheckedTemps))
@@ -4770,19 +4925,19 @@ index 120af89a93..4b35d03da8 100644
 -                                         CheckedTemps);
 +                                         Check);
    }
- 
+
    if (Value.isMemberPointer() &&
        CERK == CheckEvaluationResultKind::ConstantExpression)
 -    return CheckMemberPointerConstantExpression(Info, DiagLoc, Type, Value, Kind);
 +    return CheckMemberPointerConstantExpression(Info, DiagLoc, Check.ResultType,
 +                                                Value, Kind);
- 
+
    // Everything else is fine.
    return true;
 @@ -2525,20 +2553,20 @@ static bool CheckConstantExpression(EvalInfo &Info, SourceLocation DiagLoc,
    if (Type->isVoidType())
      return true;
- 
+
 -  CheckedTemporaries CheckedTemps;
 +  EvaluationResultCheck Check{Type, {}};
    return CheckEvaluationResult(CheckEvaluationResultKind::ConstantExpression,
@@ -4790,7 +4945,7 @@ index 120af89a93..4b35d03da8 100644
 -                               /*SubobjectDecl=*/nullptr, CheckedTemps);
 +                               /*SubobjectDecl=*/nullptr, Check);
  }
- 
+
  /// Check that this evaluated value is fully-initialized and can be loaded by
  /// an lvalue-to-rvalue conversion.
  static bool CheckFullyInitialized(EvalInfo &Info, SourceLocation DiagLoc,
@@ -4802,7 +4957,7 @@ index 120af89a93..4b35d03da8 100644
 -      ConstantExprKind::Normal, /*SubobjectDecl=*/nullptr, CheckedTemps);
 +      ConstantExprKind::Normal, /*SubobjectDecl=*/nullptr, Check);
  }
- 
+
  /// Enforce C++2a [expr.const]/4.17, which disallows new-expressions unless
 @@ -2608,6 +2636,7 @@ static bool HandleConversionToBool(const APValue &Val, bool &Result) {
    case APValue::Struct:
@@ -4811,11 +4966,11 @@ index 120af89a93..4b35d03da8 100644
 +  case APValue::Reflection:
      return false;
    }
- 
+
 @@ -3330,6 +3359,13 @@ static bool HandleLValueVectorElement(EvalInfo &Info, const Expr *E,
    return true;
  }
- 
+
 +static const DeclContext *skipExpansionStmts(const DeclContext *DC) {
 +  while (isa<CXXExpansionStmtDecl>(DC))
 +    DC = DC->getParent();
@@ -4837,7 +4992,7 @@ index 120af89a93..4b35d03da8 100644
        if (Info.checkingPotentialConstantExpression())
          return false;
 @@ -3412,9 +3449,10 @@ static bool evaluateVarDeclInit(EvalInfo &Info, const Expr *E,
- 
+
      // Assume parameters of a potential constant expression are usable in
      // constant expressions.
 +    const DeclContext *VarCtx = skipExpansionStmts(VD->getDeclContext());
@@ -4871,7 +5026,7 @@ index 120af89a93..4b35d03da8 100644
 @@ -10465,11 +10505,208 @@ static bool isOneByteCharacterType(QualType T) {
    return T->isCharType() || T->isChar8Type();
  }
- 
+
 +const VarDecl *clang::interp::State::reflectedLocal(const APValue &R,
 +                                                    LocalBinding *Binding) {
 +  if (!R.isReflection() ||
@@ -5022,7 +5177,7 @@ index 120af89a93..4b35d03da8 100644
                                                  unsigned BuiltinOp) {
    if (IsOpaqueConstantCall(E))
      return Success(E);
- 
+
 +  if (Info.Ctx.BuiltinInfo.isReflectionMetafunctionBuiltin(BuiltinOp)) {
 +    APValue R;
 +    if (!Evaluate(R, Info, E->getArg(0)))
@@ -5077,10 +5232,10 @@ index 120af89a93..4b35d03da8 100644
    switch (BuiltinOp) {
    case Builtin::BIaddressof:
    case Builtin::BI__addressof:
-@@ -10954,136 +11191,3092 @@ bool PointerExprEvaluator::VisitCXXNewExpr(const CXXNewExpr *E) {
+@@ -10954,136 +11191,3132 @@ bool PointerExprEvaluator::VisitCXXNewExpr(const CXXNewExpr *E) {
          if (IsNothrow)
            return ZeroInitialization(E);
- 
+
 -        Info.FFDiag(*ArraySize, diag::note_constexpr_new_too_small)
 -            << toString(AllocBound, 10, /*Signed=*/false)
 -            << toString(InitBound, 10, /*Signed=*/false)
@@ -5224,14 +5379,19 @@ index 120af89a93..4b35d03da8 100644
 +VarDecl *ASTContext::getReflectedAttribute(StringRef Scope, StringRef Name,
 +                                           StringRef Arguments, SourceLocation Loc) {
 +  std::string Normalized;
-+  bool Quoted = false;
-+  bool Escape = false;
-+  for (char C : Arguments) {
-+    if (C == '"' && !Escape)
-+      Quoted = !Quoted;
-+    if (Quoted || !isWhitespace(C))
-+      Normalized += C;
-+    Escape = !Escape && C == '\\';
++  if (!Arguments.empty()) {
++    std::string Buffer = Arguments.str();
++    const char *Start = Buffer.c_str();
++    Lexer Lex(Loc, getLangOpts(), Start, Start, Start + Buffer.size());
++    Token Tok;
++    do {
++      Lex.LexFromRawLexer(Tok);
++      if (Tok.is(tok::eof))
++        break;
++      if (!Normalized.empty())
++        Normalized += ' ';
++      Normalized.append(Lex.getBufferLocation() - Tok.getLength(), Tok.getLength());
++    } while (true);
 +  }
 +  Arguments = Normalized;
 +  std::string Key = (Scope + "::" + Name + Arguments).str();
@@ -5240,7 +5400,7 @@ index 120af89a93..4b35d03da8 100644
 +    D = VarDecl::Create(*this, getTranslationUnitDecl(), Loc, Loc,
 +                        &Idents.get(Name), MetaInfoTy, nullptr, SC_Static);
 +    D->setImplicit();
-+    D->addAttr(ReflectedAttributeAttr::CreateImplicit(*this, Scope, Arguments));
++    D->addAttr(ReflectedAttributeAttr::CreateImplicit(*this, Scope, Name, Arguments));
 +  }
 +  return D;
 +}
@@ -5615,9 +5775,8 @@ index 120af89a93..4b35d03da8 100644
 +
 +  const auto *RD = T->getAsCXXRecordDecl();
 +  const auto *Object = Ctx.getTemplateParamObjectDecl(T, V);
-+  if (Source != ConstantSource::NamedObject &&
-+      (!RD->hasSimpleCopyConstructor() || !RD->hasTrivialCopyConstructor() ||
-+       !RD->hasCopyConstructorWithConstParam())) {
++  if (!RD->hasSimpleCopyConstructor() || !RD->hasTrivialCopyConstructor() ||
++      !RD->hasCopyConstructorWithConstParam()) {
 +    if (!Ctx.Reflection)
 +      return false;
 +    auto Copy = [&]() -> const TemplateParamObjectDecl * {
@@ -6059,7 +6218,8 @@ index 120af89a93..4b35d03da8 100644
 +      return Reject(Failure::Member, Index);
 +    auto *Field =
 +        static_cast<const FieldDecl *>(M.getReflectionOpaqueOperand());
-+    if (Field->getType()->isVariablyModifiedType())
++    if (Ctx.EnumeratorSpecs.contains(Field) ||
++        Field->getType()->isVariablyModifiedType())
 +      return Reject(Failure::Member, Index);
 +    if (Record->isUnion() && Field->getType()->isReferenceType())
 +      return Reject(Failure::UnionReference, Index, Field->getLocation());
@@ -6188,7 +6348,7 @@ index 120af89a93..4b35d03da8 100644
 +      return false;
 +    using Source = interp::State::ConstantSource;
 +    auto Origin = Extra.getLValueBase().dyn_cast<const ValueDecl *>()
-+                      ? Source::NamedObject
++                      ? Source::LValue
 +                      : Source::Value;
 +    return Info.evaluateReflectedValue(E, BuiltinOp, T, V, Result, Origin);
 +  }
@@ -6228,6 +6388,14 @@ index 120af89a93..4b35d03da8 100644
 +          !handleLValueToRValueConversion(Info, Data, Elem, Ptr,
 +                                          Members.emplace_back()))
 +        return false;
++    }
++    if (BuiltinOp == Builtin::BI__builtin_meta_reflect_invoke) {
++      for (auto &Arg : Members) {
++        interp::State::LocalBinding Binding;
++        if (auto *VD = Info.reflectedLocal(Arg, &Binding))
++          if (!reflectLocalConstant(Info, E, VD, Binding, Arg))
++            return false;
++      }
 +    }
 +    bool RequireScoped = false;
 +    if (BuiltinOp == Builtin::BI__builtin_meta_define_enum &&
@@ -6337,6 +6505,16 @@ index 120af89a93..4b35d03da8 100644
 +  QualType VisitCXXConstructorDecl(const CXXConstructorDecl *) { return {}; }
 +  QualType VisitCXXDestructorDecl(const CXXDestructorDecl *) { return {}; }
 +};
++
++static const FunctionDecl *parameterPattern(const FunctionDecl *Fn,
++                                            unsigned Index) {
++  auto *Pattern = Fn->getTemplateInstantiationPattern(false);
++  if (!Pattern || Pattern == Fn || Index >= Pattern->getNumParams() ||
++      llvm::any_of(Pattern->parameters().take_front(Index),
++                   [](const ParmVarDecl *P) { return P->isParameterPack(); }))
++    return nullptr;
++  return Pattern->getMostRecentDecl();
++}
 +
 +struct ReflectedEntity {
 +  ReflectionKind Kind;
@@ -7396,7 +7574,7 @@ index 120af89a93..4b35d03da8 100644
 +      return false;
 +    }
    }
- 
+
 -  APValue *Val;
 -  if (IsPlacement) {
 -    AccessKinds AK = AK_Construct;
@@ -7414,7 +7592,7 @@ index 120af89a93..4b35d03da8 100644
 +    const auto Kind = Entity.Kind;
 +    const auto *D = Entity.Decl;
 +    QualType T = Entity.Type;
- 
+
 -      typedef bool result_type;
 -      bool failed() { return false; }
 -      bool checkConst(QualType QT) {
@@ -7438,9 +7616,18 @@ index 120af89a93..4b35d03da8 100644
 +        return booleanResult(Param != nullptr);
 +      if (!Param)
 +        return false;
-+      return booleanResult(ID == Builtin::BI__builtin_meta_has_default_argument
-+                               ? Param->hasDefaultArg()
-+                               : Param->isExplicitObjectParameter());
++      if (ID == Builtin::BI__builtin_meta_is_explicit_object_parameter)
++        return booleanResult(Param->isExplicitObjectParameter());
++      unsigned Index = P->getFunctionScopeIndex();
++      for (auto *Fn = cast<FunctionDecl>(Param->getDeclContext()); Fn;
++           Fn = parameterPattern(Fn, Index)) {
++        for (auto *Redecl : Fn->redecls())
++          if (Index < Redecl->getNumParams() &&
++              (!Ctx.Reflection || Ctx.Reflection->IsReachable(Redecl)) &&
++              Redecl->getParamDecl(Index)->hasDefaultArg())
++            return booleanResult(true);
++      }
++      return booleanResult(false);
 +    }
 +    case Builtin::BI__builtin_meta_parameter_at:
 +    case Builtin::BI__builtin_meta_return_type_of:
@@ -7483,13 +7670,8 @@ index 120af89a93..4b35d03da8 100644
 +          Param->setScopeInfo(0, Index);
 +        }
 +        const auto *Names = Fn;
-+        while (auto *Pattern = Names->getTemplateInstantiationPattern(false)) {
-+          if (Pattern == Names || Index >= Pattern->getNumParams() ||
-+              llvm::any_of(Pattern->parameters().take_front(Index),
-+                           [](const ParmVarDecl *P) { return P->isParameterPack(); }))
-+            break;
-+          Names = Pattern->getMostRecentDecl();
-+        }
++        while (auto *Pattern = parameterPattern(Names, Index))
++          Names = Pattern;
 +        const IdentifierInfo *Name = nullptr;
 +        for (auto *Redecl = Names; Redecl; Redecl = Redecl->getPreviousDecl()) {
 +          if (Index >= Redecl->getNumParams() ||
@@ -7504,15 +7686,17 @@ index 120af89a93..4b35d03da8 100644
 +          }
 +        }
 +        Param->setDeclName(DeclarationName(Name));
-+        Ctx.ParameterVariables[Param] = P;
++        Ctx.ParameterVariables.try_emplace(Param, P);
 +        return declResult(Param);
 +      }
 +      return typeResult(Proto->getParamType(Index));
 +    }
 +    case Builtin::BI__builtin_meta_variable_of:
-+      if (auto *P = dyn_cast_if_present<ParmVarDecl>(D))
++      if (auto *P = dyn_cast_if_present<ParmVarDecl>(D); P && Ctx.Reflection)
 +        if (auto *Var = Ctx.ParameterVariables.lookup(P))
-+          return declResult(Var);
++          if (auto *Fn = Ctx.Reflection->ParameterScope(
++                  cast<FunctionDecl>(Var->getDeclContext())))
++            return declResult(Fn->getParamDecl(P->getFunctionScopeIndex()));
 +      return false;
 +    case Builtin::BI__builtin_meta_is_trivial_type:
 +      return !T.isNull() && trait(UTT_IsTrivial, T);
@@ -7576,7 +7760,8 @@ index 120af89a93..4b35d03da8 100644
 +            if (AttrDecl->getName() == "no_unique_address")
 +              Spec->addAttr(NoUniqueAddressAttr::CreateImplicit(Ctx));
 +            Spec->addAttr(ReflectedAttributeAttr::CreateImplicit(
-+                Ctx, AttrDecl->getName(), A->getArguments(), SourceRange(Loc)));
++                Ctx, A->getScope(), A->getToken(), A->getArguments(),
++                SourceRange(Loc)));
 +            Result = Extra;
 +            return true;
 +          }
@@ -7632,10 +7817,12 @@ index 120af89a93..4b35d03da8 100644
 +            }
 +            return declResult(Var);
 +          }
-+          if (ID == Builtin::BI__builtin_meta_attribute_at && isa<FieldDecl>(ND)) {
++          if (ID == Builtin::BI__builtin_meta_attribute_at &&
++              isa<FieldDecl, EnumConstantDecl>(ND)) {
 +            if (auto *Stored = dyn_cast<ReflectedAttributeAttr>(A)) {
 +              auto *Attribute = Ctx.getReflectedAttribute(
-+                  {}, Stored->getScope(), Stored->getArguments(), A->getLocation());
++                  Stored->getScope(), Stored->getToken(), Stored->getArguments(),
++                  A->getLocation());
 +              if (Seen.insert(Attribute).second && !Index--)
 +                return declResult(Attribute);
 +              continue;
@@ -7677,9 +7864,16 @@ index 120af89a93..4b35d03da8 100644
 +        if (!Value->getValue().isInt())
 +          return false;
 +      }
-+      auto *Field = cast<FieldDecl>(D);
-+      Ctx.EnumeratorSpecs[Field] = Value;
-+      Result = R;
++      auto *Source = cast<FieldDecl>(D);
++      auto *Field = FieldDecl::Create(
++          Ctx, Ctx.buildImplicitRecord("__meta_enumerator_spec"),
++          Source->getBeginLoc(), Source->getLocation(), Source->getIdentifier(),
++          Source->getType(), Source->getTypeSourceInfo(), nullptr, false,
++          ICIS_NoInit);
++      for (auto *A : Source->attrs())
++        Field->addAttr(A->clone(Ctx));
++      Ctx.EnumeratorSpecs.try_emplace(Field, Value);
++      Result = APValue(ReflectionKind::DataMemberSpec, Field);
 +      return true;
 +    }
 +    case Builtin::BI__builtin_meta_is_enumerator_spec:
@@ -8012,7 +8206,8 @@ index 120af89a93..4b35d03da8 100644
 +    case Builtin::BI__builtin_meta_is_enumerator:
 +      return booleanResult(isa_and_present<EnumConstantDecl>(D));
 +    case Builtin::BI__builtin_meta_is_data_member_spec:
-+      return booleanResult(Kind == ReflectionKind::DataMemberSpec);
++      return booleanResult(Kind == ReflectionKind::DataMemberSpec &&
++                           !Ctx.EnumeratorSpecs.contains(cast<FieldDecl>(D)));
 +    case Builtin::BI__builtin_meta_is_class_member:
 +      return booleanResult(Entity.declaringClass() && !Entity.isUnnamedBitField());
 +    case Builtin::BI__builtin_meta_is_namespace_member: {
@@ -8098,7 +8293,7 @@ index 120af89a93..4b35d03da8 100644
 +  }
 +};
 +} // namespace
- 
+
 -    CompleteObject Obj = findCompleteObject(Info, E, AK, Result, AllocType);
 -    if (!Obj || !findSubobject(Info, E, Obj, Result.Designator, Handler))
 -      return false;
@@ -8209,7 +8404,7 @@ index 120af89a93..4b35d03da8 100644
 +      << Name << Failure.value_or(Reason);
 +  return false;
 +}
- 
+
 -  if (ValueInit) {
 -    ImplicitValueInitExpr VIE(AllocType);
 -    if (!EvaluateInPlace(*Val, Info, Result, &VIE))
@@ -8273,16 +8468,16 @@ index 120af89a93..4b35d03da8 100644
  //===----------------------------------------------------------------------===//
  // Member Pointer Evaluation
  //===----------------------------------------------------------------------===//
-@@ -16153,6 +19346,7 @@ GCCTypeClass EvaluateBuiltinClassifyType(QualType T,
+@@ -16153,6 +19386,7 @@ GCCTypeClass EvaluateBuiltinClassifyType(QualType T,
  #include "clang/Basic/AMDGPUTypes.def"
  #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) case BuiltinType::Id:
  #include "clang/Basic/HLSLIntangibleTypes.def"
 +    case BuiltinType::MetaInfo:
        return GCCTypeClass::None;
- 
+
      case BuiltinType::Dependent:
-@@ -16711,6 +19905,13 @@ static bool getBuiltinAlignArguments(const CallExpr *E, EvalInfo &Info,
- 
+@@ -16711,6 +19945,13 @@ static bool getBuiltinAlignArguments(const CallExpr *E, EvalInfo &Info,
+
  bool IntExprEvaluator::VisitBuiltinCallExpr(const CallExpr *E,
                                              unsigned BuiltinOp) {
 +  if (Info.Ctx.BuiltinInfo.isReflectionMetafunctionBuiltin(BuiltinOp)) {
@@ -8295,10 +8490,10 @@ index 120af89a93..4b35d03da8 100644
    auto EvalTestOp = [&](llvm::function_ref<bool(const APInt &, const APInt &)>
                              Fn) {
      APValue SourceLHS, SourceRHS;
-@@ -19265,6 +22466,20 @@ EvaluateComparisonBinaryOperator(EvalInfo &Info, const BinaryOperator *E,
+@@ -19265,6 +22506,20 @@ EvaluateComparisonBinaryOperator(EvalInfo &Info, const BinaryOperator *E,
      return Success(CmpResult::Equal, E);
    }
- 
+
 +  if (LHSTy->isMetaInfoType() && RHSTy->isMetaInfoType()) {
 +    APValue LHSValue, RHSValue;
 +    if (!Evaluate(LHSValue, Info, E->getLHS()) ||
@@ -8315,8 +8510,8 @@ index 120af89a93..4b35d03da8 100644
 +
    return DoAfter();
  }
- 
-@@ -21441,6 +24656,9 @@ static bool Evaluate(APValue &Result, EvalInfo &Info, const Expr *E) {
+
+@@ -21441,6 +24696,9 @@ static bool Evaluate(APValue &Result, EvalInfo &Info, const Expr *E) {
    } else if (T->isIntegralOrEnumerationType()) {
      if (!IntExprEvaluator(Info, Result).Visit(E))
        return false;
@@ -8326,23 +8521,23 @@ index 120af89a93..4b35d03da8 100644
    } else if (T->hasPointerRepresentation()) {
      LValue LV;
      if (!EvaluatePointer(E, LV, Info))
-@@ -21757,7 +24975,7 @@ bool Expr::EvaluateAsLValue(EvalResult &Result, const ASTContext &Ctx,
+@@ -21757,7 +25015,7 @@ bool Expr::EvaluateAsLValue(EvalResult &Result, const ASTContext &Ctx,
    EvalInfo Info(Ctx, Result, EvaluationMode::ConstantFold);
    Info.InConstantContext = InConstantContext;
    LValue LV;
 -  CheckedTemporaries CheckedTemps;
 +  EvaluationResultCheck Check{getType(), {}};
- 
+
    if (Info.EnableNewConstInterp) {
      if (!Info.Ctx.getInterpContext().evaluate(Info, this, Result.Val,
-@@ -21767,14 +24985,14 @@ bool Expr::EvaluateAsLValue(EvalResult &Result, const ASTContext &Ctx,
+@@ -21767,14 +25025,14 @@ bool Expr::EvaluateAsLValue(EvalResult &Result, const ASTContext &Ctx,
      LV.setFrom(Ctx, Result.Val);
      return CheckLValueConstantExpression(
          Info, getExprLoc(), Ctx.getLValueReferenceType(getType()), LV,
 -        ConstantExprKind::Normal, CheckedTemps);
 +        ConstantExprKind::Normal, Check);
    }
- 
+
    if (!EvaluateLValue(this, LV, Info) || !Info.discardCleanups() ||
        Result.HasSideEffects ||
        !CheckLValueConstantExpression(Info, getExprLoc(),
@@ -8350,23 +8545,23 @@ index 120af89a93..4b35d03da8 100644
 -                                     ConstantExprKind::Normal, CheckedTemps))
 +                                     ConstantExprKind::Normal, Check))
      return false;
- 
+
    LV.moveInto(Result.Val);
-@@ -22844,7 +26062,12 @@ EvaluateBuiltinStrLen(const Expr *E, EvalInfo &Info,
- 
+@@ -22844,7 +26102,12 @@ EvaluateBuiltinStrLen(const Expr *E, EvalInfo &Info,
+
    if (!EvaluatePointer(E, String, Info))
      return std::nullopt;
 +  return ReadBuiltinString(E, Info, String, StringResult);
 +}
- 
+
 +static std::optional<uint64_t>
 +ReadBuiltinString(const Expr *E, EvalInfo &Info, LValue &String,
 +                  std::string *StringResult) {
    QualType CharTy = E->getType()->getPointeeType();
- 
+
    // Fast path: if it's a string literal, search the string value.
 diff --git a/clang/lib/AST/ItaniumMangle.cpp b/clang/lib/AST/ItaniumMangle.cpp
-index 172a19f8f3..b77ef04418 100644
+index 172a19f8f3..1fab16c7fa 100644
 --- a/clang/lib/AST/ItaniumMangle.cpp
 +++ b/clang/lib/AST/ItaniumMangle.cpp
 @@ -575,6 +575,7 @@ private:
@@ -8374,13 +8569,13 @@ index 172a19f8f3..b77ef04418 100644
    void mangleFixedPointLiteral();
    void mangleNullPointer(QualType T);
 +  void mangleReflection(ReflectionKind Kind, const void *OpaqueOperand);
- 
+
    void mangleMemberExprBase(const Expr *base, bool isArrow);
    void mangleMemberExpr(const Expr *base, bool isArrow,
-@@ -1273,6 +1274,154 @@ void CXXNameMangler::mangleNullPointer(QualType T) {
+@@ -1273,6 +1274,169 @@ void CXXNameMangler::mangleNullPointer(QualType T) {
    Out << "0E";
  }
- 
+
 +void CXXNameMangler::mangleReflection(ReflectionKind Kind,
 +                                      const void *OpaqueOperand) {
 +  // https://github.com/itanium-cxx-abi/cxx-abi/issues/208
@@ -8455,6 +8650,16 @@ index 172a19f8f3..b77ef04418 100644
 +  }
 +  case ReflectionKind::DataMemberSpec: {
 +    auto *F = static_cast<const FieldDecl *>(OpaqueOperand);
++    const auto &Specs = getASTContext().EnumeratorSpecs;
++    if (auto Spec = Specs.find(F); Spec != Specs.end()) {
++      Out << "es";
++      mangleSourceName(F->getIdentifier());
++      if (Spec->second)
++        mangleReflection(ReflectionKind::Value, Spec->second);
++      else
++        Out << "nu";
++      break;
++    }
 +    Out << "ds";
 +    mangleType(F->getType());
 +    Out << "_";
@@ -8492,6 +8697,11 @@ index 172a19f8f3..b77ef04418 100644
 +      if (unsigned Index = Field->getFieldIndex())
 +        Out << Index;
 +      Out << '_';
++      break;
++    }
++    if (auto *Template = dyn_cast<FunctionTemplateDecl>(D)) {
++      Out << "ft";
++      mangleFunctionEncoding(Template->getTemplatedDecl());
 +      break;
 +    }
 +    Out << "dr";
@@ -8532,7 +8742,7 @@ index 172a19f8f3..b77ef04418 100644
  void CXXNameMangler::mangleNumber(const llvm::APSInt &Value) {
    if (Value.isSigned() && Value.isNegative()) {
      Out << 'n';
-@@ -3148,10 +3297,12 @@ void CXXNameMangler::mangleType(const BuiltinType *T) {
+@@ -3148,10 +3312,12 @@ void CXXNameMangler::mangleType(const BuiltinType *T) {
    // UNSUPPORTED:    ::= De # IEEE 754r decimal floating point (128 bits)
    // UNSUPPORTED:    ::= Df # IEEE 754r decimal floating point (32 bits)
    //                 ::= Dh # IEEE 754r half-precision floating point (16 bits)
@@ -8546,7 +8756,7 @@ index 172a19f8f3..b77ef04418 100644
    //                 ::= [DS] DA  # N1169 fixed-point [_Sat] T _Accum
    //                 ::= [DS] DR  # N1169 fixed-point [_Sat] T _Fract
    //                 ::= u <source-name>    # vendor extended type
-@@ -3420,6 +3571,10 @@ void CXXNameMangler::mangleType(const BuiltinType *T) {
+@@ -3420,6 +3586,10 @@ void CXXNameMangler::mangleType(const BuiltinType *T) {
      Out << TI->getIbm128Mangling();
      break;
    }
@@ -8557,9 +8767,9 @@ index 172a19f8f3..b77ef04418 100644
    case BuiltinType::NullPtr:
      Out << "Dn";
      break;
-@@ -4541,6 +4696,15 @@ void CXXNameMangler::mangleType(const TypeOfType *T) {
+@@ -4541,6 +4711,15 @@ void CXXNameMangler::mangleType(const TypeOfType *T) {
  }
- 
+
  void CXXNameMangler::mangleType(const TypeOfExprType *T) {
 +  if (T->getKind() == TypeOfKind::Splice) {
 +    Out << "u6spliceI";
@@ -8573,18 +8783,18 @@ index 172a19f8f3..b77ef04418 100644
    // FIXME: this is pretty unsatisfactory, but there isn't an obvious
    // "extension with parameters" mangling.
    Out << "u6typeof";
-@@ -4936,6 +5100,7 @@ void CXXNameMangler::mangleExpression(const Expr *E, unsigned Arity,
+@@ -4936,6 +5115,7 @@ void CXXNameMangler::mangleExpression(const Expr *E, unsigned Arity,
    //                ::= L <pointer type> 0 E         # null pointer template argument
    //                ::= L <type> <real-part float> _ <imag-part float> E    # complex floating point literal (C99); not used by clang
    //                ::= L <mangled-name> E           # external name
 +  //                ::= LDm <reflection> E           # C++26 reflection value
    // clang-format on
    QualType ImplicitlyConvertedToType;
- 
-@@ -5010,13 +5175,26 @@ recurse:
+
+@@ -5010,13 +5190,26 @@ recurse:
    case Expr::CXXExpansionSelectExprClass:
      llvm_unreachable("unexpected statement kind");
- 
+
 -  case Expr::ConstantExprClass:
 -    E = cast<ConstantExpr>(E)->getSubExpr();
 +  case Expr::ConstantExprClass: {
@@ -8598,7 +8808,7 @@ index 172a19f8f3..b77ef04418 100644
 +    E = CE->getSubExpr();
      goto recurse;
 +  }
- 
+
    case Expr::CXXReflectExprClass: {
 -    // TODO(Reflection): implement this after introducing std::meta::info
 -    assert(false && "unimplemented");
@@ -8611,8 +8821,8 @@ index 172a19f8f3..b77ef04418 100644
 +      mangleReflection(RE->getKind(), RE->getOpaqueValue());
      break;
    }
- 
-@@ -5292,6 +5470,17 @@ recurse:
+
+@@ -5292,6 +5485,17 @@ recurse:
      NotPrimaryExpr();
      const CXXDependentScopeMemberExpr *ME
        = cast<CXXDependentScopeMemberExpr>(E);
@@ -8630,7 +8840,7 @@ index 172a19f8f3..b77ef04418 100644
      mangleMemberExpr(ME->isImplicitAccess() ? nullptr : ME->getBase(),
                       ME->isArrow(), ME->getQualifier(),
                       ME->getFirstQualifierFoundInScope(),
-@@ -5304,6 +5493,15 @@ recurse:
+@@ -5304,6 +5508,15 @@ recurse:
    case Expr::UnresolvedLookupExprClass: {
      NotPrimaryExpr();
      const UnresolvedLookupExpr *ULE = cast<UnresolvedLookupExpr>(E);
@@ -8646,20 +8856,20 @@ index 172a19f8f3..b77ef04418 100644
      mangleUnresolvedName(ULE->getQualifier(), ULE->getName(),
                           ULE->getTemplateArgs(), ULE->getNumTemplateArgs(),
                           Arity);
-@@ -6554,6 +6752,9 @@ static bool isZeroInitialized(QualType T, const APValue &V) {
- 
+@@ -6554,6 +6767,9 @@ static bool isZeroInitialized(QualType T, const APValue &V) {
+
    case APValue::MemberPointer:
      return !V.getMemberPointerDecl();
 +
 +  case APValue::Reflection:
 +    return V.getReflectionOperandKind() == ReflectionKind::Null;
    }
- 
+
    llvm_unreachable("Unhandled APValue::ValueKind enum");
-@@ -6950,6 +7151,12 @@ void CXXNameMangler::mangleValueInTemplateArg(QualType T, const APValue &V,
+@@ -6950,6 +7166,12 @@ void CXXNameMangler::mangleValueInTemplateArg(QualType T, const APValue &V,
      break;
    }
- 
+
 +  case APValue::Reflection: {
 +    mangleReflection(V.getReflectionOperandKind(),
 +                     V.getReflectionOpaqueOperand());
@@ -8670,28 +8880,28 @@ index 172a19f8f3..b77ef04418 100644
      // Proposed in https://github.com/itanium-cxx-abi/cxx-abi/issues/47.
      if (!V.getMemberPointerDecl()) {
 diff --git a/clang/lib/AST/MicrosoftMangle.cpp b/clang/lib/AST/MicrosoftMangle.cpp
-index 59732ff0fe..870df644e3 100644
+index 59732ff0fe..7e79bac1e4 100644
 --- a/clang/lib/AST/MicrosoftMangle.cpp
 +++ b/clang/lib/AST/MicrosoftMangle.cpp
 @@ -340,7 +340,7 @@ class MicrosoftCXXNameMangler {
- 
+
  public:
    enum QualifierMangleMode { QMM_Drop, QMM_Mangle, QMM_Escape, QMM_Result };
 -  enum class TplArgKind { ClassNTTP, StructuralValue };
 +  enum class TplArgKind { ClassNTTP, StructuralValue, Reflection };
- 
+
    MicrosoftCXXNameMangler(MicrosoftMangleContextImpl &C, raw_ostream &Out_)
        : Context(C), Out(Out_), Structor(nullptr), StructorType(-1),
 @@ -472,6 +472,7 @@ private:
    void mangleTemplateArgValue(QualType T, const APValue &V, TplArgKind,
                                bool WithScalarType = false);
- 
+
 +  void mangleReflection(const APValue &V);
    void mangleObjCProtocol(const ObjCProtocolDecl *PD);
    void mangleObjCLifetime(const QualType T, Qualifiers Quals,
                            SourceRange Range);
 @@ -1964,7 +1965,7 @@ void MicrosoftCXXNameMangler::mangleTemplateArgValue(QualType T,
- 
+
      // this might not cover every case but did cover issue 97756
      // see test CodeGen/ms_mangler_templatearg_opte
 -    if (V.isLValueOnePastTheEnd()) {
@@ -8702,7 +8912,7 @@ index 59732ff0fe..870df644e3 100644
 @@ -1973,6 +1974,9 @@ void MicrosoftCXXNameMangler::mangleTemplateArgValue(QualType T,
        return;
      }
- 
+
 +    if (V.isLValueOnePastTheEnd())
 +      Out << "5P";
 +
@@ -8727,7 +8937,7 @@ index 59732ff0fe..870df644e3 100644
                continue;
 @@ -2026,8 +2039,11 @@ void MicrosoftCXXNameMangler::mangleTemplateArgValue(QualType T,
          }
- 
+
          EntryTypes.push_back('6');
 -        EntryManglers.push_back([this, D] {
 -          mangleUnqualifiedName(cast<NamedDecl>(D));
@@ -8759,7 +8969,7 @@ index 59732ff0fe..870df644e3 100644
      if (TAK == TplArgKind::ClassNTTP) {
        if (T->isMemberDataPointerType())
          mangleMemberDataPointerInClassNTTP(RD, D);
-@@ -2168,9 +2197,114 @@ void MicrosoftCXXNameMangler::mangleTemplateArgValue(QualType T,
+@@ -2168,9 +2197,128 @@ void MicrosoftCXXNameMangler::mangleTemplateArgValue(QualType T,
      Error("template argument (value type: fixed point)");
      return;
    }
@@ -8769,7 +8979,7 @@ index 59732ff0fe..870df644e3 100644
 +    return;
    }
  }
- 
+
 +void MicrosoftCXXNameMangler::mangleReflection(const APValue &V) {
 +  const void *Operand = V.getReflectionOpaqueOperand();
 +  Out << "$R";
@@ -8798,6 +9008,10 @@ index 59732ff0fe..870df644e3 100644
 +    auto *D = static_cast<const NamedDecl *>(Operand);
 +    Out << 'D';
 +    switch (D->getKind()) {
++    case Decl::FunctionTemplate:
++      Out << 'T';
++      mangle(cast<FunctionTemplateDecl>(D)->getTemplatedDecl());
++      break;
 +    case Decl::Function:
 +    case Decl::CXXMethod:
 +    case Decl::CXXConversion:
@@ -8859,6 +9073,16 @@ index 59732ff0fe..870df644e3 100644
 +  }
 +  case ReflectionKind::DataMemberSpec: {
 +    auto *F = static_cast<const FieldDecl *>(Operand);
++    const auto &Specs = getASTContext().EnumeratorSpecs;
++    if (auto Spec = Specs.find(F); Spec != Specs.end()) {
++      Out << 'E';
++      mangleSourceName(F->getName());
++      if (Spec->second)
++        mangleReflection(APValue(ReflectionKind::Value, Spec->second));
++      else
++        Out << 'I';
++      break;
++    }
 +    Out << 'S';
 +    mangleType(F->getType(), SourceRange(), QMM_Escape);
 +    mangleSourceName(F->getName());
@@ -8874,10 +9098,10 @@ index 59732ff0fe..870df644e3 100644
  void MicrosoftCXXNameMangler::mangleObjCProtocol(const ObjCProtocolDecl *PD) {
    llvm::SmallString<64> TemplateMangling;
    llvm::raw_svector_ostream Stream(TemplateMangling);
-@@ -2793,6 +2927,10 @@ void MicrosoftCXXNameMangler::mangleType(const BuiltinType *T, Qualifiers,
+@@ -2793,6 +2941,10 @@ void MicrosoftCXXNameMangler::mangleType(const BuiltinType *T, Qualifiers,
      break;
  #include "clang/Basic/OpenCLExtensionTypes.def"
- 
+
 +  case BuiltinType::MetaInfo:
 +    mangleArtificialTagType(TagTypeKind::Struct, "info", {"std", "meta"});
 +    break;
@@ -9407,7 +9631,7 @@ index 9a97d52fd3..5bebb78946 100644
      OS << "template ";
    OS << Node->getMemberNameInfo();
 diff --git a/clang/lib/AST/StmtProfile.cpp b/clang/lib/AST/StmtProfile.cpp
-index fdefb6d6b2..8afdfd2f5d 100644
+index fdefb6d6b2..642d932796 100644
 --- a/clang/lib/AST/StmtProfile.cpp
 +++ b/clang/lib/AST/StmtProfile.cpp
 @@ -81,6 +81,11 @@ namespace {
@@ -9477,7 +9701,7 @@ index fdefb6d6b2..8afdfd2f5d 100644
    VisitDecl(S->getMemberDecl());
    if (!Canonical)
      VisitNestedNameSpecifier(S->getQualifier());
-@@ -2237,8 +2270,78 @@ StmtProfiler::VisitLambdaExpr(const LambdaExpr *S) {
+@@ -2237,8 +2270,88 @@ StmtProfiler::VisitLambdaExpr(const LambdaExpr *S) {
  }
  
  void StmtProfiler::VisitCXXReflectExpr(const CXXReflectExpr *E) {
@@ -9534,6 +9758,16 @@ index fdefb6d6b2..8afdfd2f5d 100644
 +    ID.AddBoolean(Field->isBitField());
 +    if (Field->isBitField())
 +      ID.AddInteger(Field->getBitWidthValue());
++    const auto &Specs = Field->getASTContext().EnumeratorSpecs;
++    auto Spec = Specs.find(Field);
++    ID.AddBoolean(Spec != Specs.end());
++    if (Spec != Specs.end()) {
++      ID.AddBoolean(Spec->second != nullptr);
++      if (auto *Value = Spec->second) {
++        VisitType(Value->getType());
++        Value->getValue().getInt().Profile(ID);
++      }
++    }
 +    return;
 +  }
 +  case ReflectionKind::GlobalNamespace:
@@ -9558,7 +9792,7 @@ index fdefb6d6b2..8afdfd2f5d 100644
  }
  
  void
-@@ -2284,7 +2387,9 @@ void StmtProfiler::VisitOverloadExpr(const OverloadExpr *S) {
+@@ -2284,7 +2397,9 @@ void StmtProfiler::VisitOverloadExpr(const OverloadExpr *S) {
    VisitExpr(S);
    bool DescribingDependentVarTemplate =
        S->getNumDecls() == 1 && isa<VarTemplateDecl>(*S->decls_begin());
@@ -9569,7 +9803,7 @@ index fdefb6d6b2..8afdfd2f5d 100644
      VisitDecl(*S->decls_begin());
    } else {
      VisitNestedNameSpecifier(S->getQualifier());
-@@ -2348,8 +2453,12 @@ void StmtProfiler::VisitCXXDependentScopeMemberExpr(
+@@ -2348,8 +2463,12 @@ void StmtProfiler::VisitCXXDependentScopeMemberExpr(
      VisitExpr(S);
      ID.AddBoolean(S->isArrow());
    }
@@ -9584,7 +9818,7 @@ index fdefb6d6b2..8afdfd2f5d 100644
    ID.AddBoolean(S->hasExplicitTemplateArgs());
    if (S->hasExplicitTemplateArgs())
      VisitTemplateArguments(S->getTemplateArgs(), S->getNumTemplateArgs());
-@@ -2361,8 +2470,12 @@ void StmtProfiler::VisitUnresolvedMemberExpr(const UnresolvedMemberExpr *S) {
+@@ -2361,8 +2480,12 @@ void StmtProfiler::VisitUnresolvedMemberExpr(const UnresolvedMemberExpr *S) {
      VisitExpr(S);
      ID.AddBoolean(S->isArrow());
    }
@@ -9599,7 +9833,7 @@ index fdefb6d6b2..8afdfd2f5d 100644
    ID.AddBoolean(S->hasExplicitTemplateArgs());
    if (S->hasExplicitTemplateArgs())
      VisitTemplateArguments(S->getTemplateArgs(), S->getNumTemplateArgs());
-@@ -2611,8 +2724,10 @@ void StmtProfiler::VisitTemplateArgument(const TemplateArgument &Arg) {
+@@ -2611,8 +2734,10 @@ void StmtProfiler::VisitTemplateArgument(const TemplateArgument &Arg) {
  
    case TemplateArgument::Declaration:
      VisitType(Arg.getParamTypeForDecl());
@@ -9612,7 +9846,7 @@ index fdefb6d6b2..8afdfd2f5d 100644
      break;
  
    case TemplateArgument::NullPtr:
-@@ -2626,8 +2741,7 @@ void StmtProfiler::VisitTemplateArgument(const TemplateArgument &Arg) {
+@@ -2626,8 +2751,7 @@ void StmtProfiler::VisitTemplateArgument(const TemplateArgument &Arg) {
  
    case TemplateArgument::StructuralValue:
      VisitType(Arg.getStructuralValueType());
@@ -9622,7 +9856,7 @@ index fdefb6d6b2..8afdfd2f5d 100644
      break;
  
    case TemplateArgument::Expression:
-@@ -3008,6 +3122,12 @@ void Stmt::Profile(llvm::FoldingSetNodeID &ID, const ASTContext &Context,
+@@ -3008,6 +3132,12 @@ void Stmt::Profile(llvm::FoldingSetNodeID &ID, const ASTContext &Context,
    Profiler.Visit(this);
  }
  
@@ -10220,10 +10454,10 @@ index b1d1832a59..59bb300057 100644
    DESTINATION ${header_install_dir}/cuda_wrappers
 diff --git a/clang/lib/Headers/cxx/meta b/clang/lib/Headers/cxx/meta
 new file mode 100644
-index 0000000000..95f38295ae
+index 0000000000..14f1c58381
 --- /dev/null
 +++ b/clang/lib/Headers/cxx/meta
-@@ -0,0 +1,1722 @@
+@@ -0,0 +1,1725 @@
 +/*===---- meta - header for reflection metafunctions -----------------------===
 + *
 + * Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -11128,7 +11362,7 @@ index 0000000000..95f38295ae
 +}
 +#endif
 +
-+#if __has_include(<source_location>)
++#if __has_include(<source_location>) && !defined(_MSVC_STL_VERSION)
 +consteval source_location source_location_of(info __r) {
 +    using _Ptr = decltype(__builtin_source_location());
 +    auto __p = __builtin_meta_source_location(__r, __builtin_source_location());
@@ -11409,8 +11643,7 @@ index 0000000000..95f38295ae
 +    const char* __name = nullptr;
 +    if (__options.name) {
 +        const auto& __bytes = __options.name->__value;
-+        if (!__bytes.empty())
-+            __name = __bytes.find('\0') == string::npos ? __bytes.c_str() : "";
++        __name = __bytes.find('\0') == string::npos ? __bytes.c_str() : "";
 +    }
 +    auto __encode = [](optional<int> __value) {
 +        return __value && *__value < 0 ? -2 : __value.value_or(-1);
@@ -11581,8 +11814,12 @@ index 0000000000..95f38295ae
 +};
 +
 +consteval info enumerator_spec(enumerator_options __opts) {
++    data_member_options __member{.name = __opts.name};
++#if __has_feature(attribute_reflection)
++    __member.attributes = std::move(__opts.attributes);
++#endif
 +    auto __spec = __builtin_meta_enumerator_spec(
-+        data_member_spec(^^int, {.name = __opts.name}), __opts.value);
++        data_member_spec(^^int, std::move(__member)), __opts.value);
 +#if __has_feature(annotation_attributes)
 +    for (info __a : __opts.annotations)
 +        annotate(__spec, __a);
@@ -12803,13 +13040,13 @@ index 6b8ab6ce89..86ac3979ad 100644
            // This might be 'typename T::value_type;' (a type requirement) or
            // 'typename T::value_type{};' (a simple requirement).
 diff --git a/clang/lib/Parse/ParseReflect.cpp b/clang/lib/Parse/ParseReflect.cpp
-index b3914a3701..af5841f142 100644
+index b3914a3701..a3920fd3f0 100644
 --- a/clang/lib/Parse/ParseReflect.cpp
 +++ b/clang/lib/Parse/ParseReflect.cpp
-@@ -10,43 +10,414 @@
+@@ -10,43 +10,416 @@
  //
  //===----------------------------------------------------------------------===//
- 
+
 +#include "clang/AST/ExprCXX.h"
  #include "clang/AST/LocInfoType.h"
  #include "clang/Basic/DiagnosticParse.h"
@@ -12821,7 +13058,7 @@ index b3914a3701..af5841f142 100644
 +#include "clang/Sema/SemaCodeCompletion.h"
 +#include "llvm/Support/SaveAndRestore.h"
  using namespace clang;
- 
+
 +ParenExpr *Parser::ParseSplicer() {
 +  BalancedDelimiterTracker Brackets(*this, tok::l_splice);
 +  if (Brackets.consumeOpen())
@@ -12974,6 +13211,8 @@ index b3914a3701..af5841f142 100644
 +          ++Depth;
 +        if (Tok.is(tok::r_paren))
 +          --Depth;
++        if (!Args.empty())
++          Args += ' ';
 +        Args += PP.getSpelling(Tok);
 +        ConsumeAnyToken();
 +      } while (Depth);
@@ -12997,14 +13236,14 @@ index b3914a3701..af5841f142 100644
 +    return CXXReflectExpr::Create(Actions.Context, CaretCaretLoc,
 +                                  static_cast<NamedDecl *>(nullptr),
 +                                  ConsumeToken());
- 
+
 -    TypeSourceInfo *TSI = nullptr;
 -    QualType QT = Actions.GetTypeFromParser(TR.get(), &TSI);
 +  auto IsSingleEntity = [](const LookupResult &Result) {
 +    return Result.isSingleResult() ||
 +           (Result.isOverloadedResult() && llvm::hasSingleElement(Result));
 +  };
- 
+
 -    if (QT.isNull())
 +  auto ReflectDecl = [&](NamedDecl *Found, SourceLocation Loc,
 +                         NestedNameSpecifierLoc Scope) {
@@ -13127,11 +13366,11 @@ index b3914a3701..af5841f142 100644
 +          ParseTypeName(nullptr, DeclaratorContext::ReflectionOperand);
 +      if (TR.isInvalid())
 +        return ExprError();
- 
+
 -    if (!TSI)
 -      TSI = Actions.getASTContext().getTrivialTypeSourceInfo(QT, OperandLoc);
 +      QualType QT = Actions.GetTypeFromParser(TR.get(), &TSI);
- 
+
 -    QT = QT.getCanonicalType().getUnqualifiedType();
 -    if (TSI && QT.getTypePtr()->isBuiltinType()) {
 -      // Only supports builtin types for now
@@ -13143,7 +13382,7 @@ index b3914a3701..af5841f142 100644
 +        TSI = Actions.getASTContext().getTrivialTypeSourceInfo(QT, OperandLoc);
      }
    }
- 
+
 +  if (TSI && getLangOpts().EntityProxyReflection &&
 +      !TSI->getType().hasLocalQualifiers())
 +    if (auto TL = TSI->getTypeLoc().getAs<DependentNameTypeLoc>())
@@ -13408,12 +13647,12 @@ index 2add7c6aa3..fecca34e9e 100644
    assert(Range == Builder.getSourceRange() &&
           "NestedNameSpecifierLoc range computation incorrect");
 diff --git a/clang/lib/Sema/Sema.cpp b/clang/lib/Sema/Sema.cpp
-index 5a7dfb1b5b..c31625237a 100644
+index 5a7dfb1b5b..c2fecc6660 100644
 --- a/clang/lib/Sema/Sema.cpp
 +++ b/clang/lib/Sema/Sema.cpp
 @@ -12,17 +12,22 @@
  //===----------------------------------------------------------------------===//
- 
+
  #include "UsedDeclVisitor.h"
 +#include "clang/AST/ASTConcept.h"
  #include "clang/AST/ASTContext.h"
@@ -13453,7 +13692,7 @@ index 5a7dfb1b5b..c31625237a 100644
 @@ -270,6 +277,312 @@ public:
  const unsigned Sema::MaxAlignmentExponent;
  const uint64_t Sema::MaximumAlignment;
- 
+
 +static bool eligibleMember(Sema &S, unsigned ID, const NamedDecl *D) {
 +  if (D->isInvalidDecl() || D->getFriendObjectKind() != Decl::FOK_None)
 +    return false;
@@ -13763,7 +14002,7 @@ index 5a7dfb1b5b..c31625237a 100644
  Sema::Sema(Preprocessor &pp, ASTContext &ctxt, ASTConsumer &consumer,
             TranslationUnitKind TUKind, CodeCompleteConsumer *CodeCompleter)
      : SemaBase(*this), CollectStats(false), TUKind(TUKind),
-@@ -326,6 +639,302 @@ Sema::Sema(Preprocessor &pp, ASTContext &ctxt, ASTConsumer &consumer,
+@@ -326,6 +639,303 @@ Sema::Sema(Preprocessor &pp, ASTContext &ctxt, ASTConsumer &consumer,
        CurrentInstantiationScope(nullptr), NonInstantiationEntries(0),
        ArgPackSubstIndex(std::nullopt), SatisfactionCache(Context) {
    assert(pp.TUKind == TUKind);
@@ -13842,6 +14081,13 @@ index 5a7dfb1b5b..c31625237a 100644
 +          return false;
 +      }
 +      return true;
++    };
++    Reflection.ParameterScope = [this](const FunctionDecl *Owner)
++        -> const FunctionDecl * {
++      for (auto *DC = CurContext; DC; DC = DC->getParent())
++        if (auto *Fn = dyn_cast<FunctionDecl>(DC); Fn && Fn->getCanonicalDecl() == Owner->getCanonicalDecl())
++          return Fn;
++      return nullptr;
 +    };
 +    Reflection.IsReachable = [this](const NamedDecl *D) {
 +      return isReachable(D);
@@ -13980,8 +14226,11 @@ index 5a7dfb1b5b..c31625237a 100644
 +    };
 +    Reflection.DefineEnum = [this](EnumDecl *ED, ArrayRef<const FieldDecl *> Specs,
 +                                    SourceLocation Loc) {
-+      if (!Context.Reflection->PendingAggregates || ED->getDefinition() ||
-+          !ED->isFixed() || ED->isBeingDefined())
++      auto *Pending = Context.Reflection->PendingEnums;
++      if (!Pending || ED->getDefinition() || !ED->isFixed() ||
++          ED->isBeingDefined() || llvm::any_of(*Pending, [&](const auto &P) {
++            return P.Decl->getCanonicalDecl() == ED->getCanonicalDecl();
++          }))
 +        return false;
 +      QualType Underlying = ED->getIntegerType();
 +      unsigned Width = Context.getIntWidth(Underlying);
@@ -14017,16 +14266,7 @@ index 5a7dfb1b5b..c31625237a 100644
 +          Member->addAttr(A->clone(Context));
 +        Members.push_back(Member);
 +      }
-+      if (ED->getMemberSpecializationInfo())
-+        ED->setTemplateSpecializationKind(TSK_ExplicitSpecialization);
-+      ED->startDefinition();
-+      for (auto *Member : Members) {
-+        ED->addDecl(Member);
-+        if (!ED->isScoped())
-+          if (auto *S = getScopeForContext(ED->getDeclContext()))
-+            PushOnScopeChains(Member, S, false);
-+      }
-+      ED->completeDefinition(Underlying, Underlying, Positive, Negative);
++      Pending->push_back({ED, std::move(Members), Positive, Negative});
 +      return true;
 +    };
 +    Reflection.DefineAggregate = [this](CXXRecordDecl *RD,
@@ -14064,17 +14304,17 @@ index 5a7dfb1b5b..c31625237a 100644
 +    };
 +  }
    TUScope = nullptr;
- 
+
    LoadedExternalKnownNamespaces = false;
-@@ -600,6 +1209,8 @@ void Sema::Initialize() {
+@@ -600,6 +1210,8 @@ void Sema::Initialize() {
  }
- 
+
  Sema::~Sema() {
 +  if (LangOpts.Reflection)
 +    Context.Reflection.reset();
    assert(InstantiatingSpecializations.empty() &&
           "failed to clean up an InstantiatingTemplate?");
- 
+
 diff --git a/clang/lib/Sema/SemaAccess.cpp b/clang/lib/Sema/SemaAccess.cpp
 index 17415b4185..8eeab0cabc 100644
 --- a/clang/lib/Sema/SemaAccess.cpp
@@ -14477,7 +14717,7 @@ index 1b272b5416..fe1e501d4c 100644
      handleAnnotateAttr(S, D, AL);
      break;
 diff --git a/clang/lib/Sema/SemaDeclCXX.cpp b/clang/lib/Sema/SemaDeclCXX.cpp
-index b0669c602d..cd0ca2300b 100644
+index b0669c602d..87052b04e9 100644
 --- a/clang/lib/Sema/SemaDeclCXX.cpp
 +++ b/clang/lib/Sema/SemaDeclCXX.cpp
 @@ -24,6 +24,7 @@
@@ -14911,16 +15151,19 @@ index b0669c602d..cd0ca2300b 100644
  }
  
  static void WriteCharTypePrefix(BuiltinType::Kind BTK, llvm::raw_ostream &OS) {
-@@ -18009,10 +18257,40 @@ bool Sema::EvaluateAsString(Expr *Message, std::string &Result, ASTContext &Ctx,
+@@ -18009,10 +18257,56 @@ bool Sema::EvaluateAsString(Expr *Message, std::string &Result, ASTContext &Ctx,
                                ErrorOnInvalidMessage);
  }
  
 +static bool checkConstevalBlock(Sema &S, Expr *E, llvm::APSInt &Cond) {
 +  SmallVector<CXXRecordDecl *, 2> Pending;
++  SmallVector<ReflectionCallbacks::PendingEnum, 2> Enums;
 +  bool Failed;
 +  {
 +    llvm::SaveAndRestore<SmallVectorImpl<CXXRecordDecl *> *> Save(
 +        S.Context.Reflection->PendingAggregates, &Pending);
++    llvm::SaveAndRestore<SmallVectorImpl<ReflectionCallbacks::PendingEnum> *>
++        SaveEnums(S.Context.Reflection->PendingEnums, &Enums);
 +    Failed = S.VerifyIntegerConstantExpression(
 +                  E, &Cond, diag::err_consteval_block_not_constant)
 +                 .isInvalid();
@@ -14929,6 +15172,19 @@ index b0669c602d..cd0ca2300b 100644
 +    for (auto *RD : llvm::reverse(Pending))
 +      RD->discardInjectedDefinition();
 +    return true;
++  }
++  for (auto &[ED, Members, Positive, Negative] : Enums) {
++    QualType Underlying = ED->getIntegerType();
++    if (ED->getMemberSpecializationInfo())
++      ED->setTemplateSpecializationKind(TSK_ExplicitSpecialization);
++    ED->startDefinition();
++    for (auto *Member : Members) {
++      ED->addDecl(Member);
++      if (!ED->isScoped())
++        if (auto *Scope = S.getScopeForContext(ED->getDeclContext()))
++          S.PushOnScopeChains(Member, Scope, false);
++    }
++    ED->completeDefinition(Underlying, Underlying, Positive, Negative);
 +  }
 +  for (auto *RD : Pending) {
 +    if (RD->getMemberSpecializationInfo()) {
@@ -14953,7 +15209,7 @@ index b0669c602d..cd0ca2300b 100644
    assert(AssertExpr != nullptr && "Expected non-null condition");
    if (!AssertExpr->isTypeDependent() && !AssertExpr->isValueDependent() &&
        (!AssertMessage || (!AssertMessage->isTypeDependent() &&
-@@ -18044,10 +18322,12 @@ Decl *Sema::BuildStaticAssertDeclaration(SourceLocation StaticAssertLoc,
+@@ -18044,10 +18338,12 @@ Decl *Sema::BuildStaticAssertDeclaration(SourceLocation StaticAssertLoc,
        FoldKind = AllowFoldKind::Allow;
      }
  
@@ -14970,7 +15226,7 @@ index b0669c602d..cd0ca2300b 100644
        Failed = true;
  
      // If the static_assert passes, only verify that
-@@ -18119,6 +18399,7 @@ Decl *Sema::BuildStaticAssertDeclaration(SourceLocation StaticAssertLoc,
+@@ -18119,6 +18415,7 @@ Decl *Sema::BuildStaticAssertDeclaration(SourceLocation StaticAssertLoc,
    Decl *Decl = StaticAssertDecl::Create(Context, CurContext, StaticAssertLoc,
                                          AssertExpr, AssertMessage, RParenLoc,
                                          Failed);
@@ -14978,7 +15234,7 @@ index b0669c602d..cd0ca2300b 100644
  
    CurContext->addDecl(Decl);
    return Decl;
-@@ -18404,6 +18685,10 @@ NamedDecl *Sema::ActOnFriendFunctionDecl(Scope *S, Declarator &D,
+@@ -18404,6 +18701,10 @@ NamedDecl *Sema::ActOnFriendFunctionDecl(Scope *S, Declarator &D,
    //    namespace scope are not considered.
  
    CXXScopeSpec &SS = D.getCXXScopeSpec();
@@ -14990,13 +15246,13 @@ index b0669c602d..cd0ca2300b 100644
    assert(NameInfo.getName());
  
 diff --git a/clang/lib/Sema/SemaExpand.cpp b/clang/lib/Sema/SemaExpand.cpp
-index 779b7add08..f8bc726c20 100644
+index 779b7add08..f8a060251a 100644
 --- a/clang/lib/Sema/SemaExpand.cpp
 +++ b/clang/lib/Sema/SemaExpand.cpp
-@@ -203,13 +203,17 @@ static IterableExpansionStmtData TryBuildIterableExpansionStmtInitializer(
+@@ -203,13 +203,31 @@ static IterableExpansionStmtData TryBuildIterableExpansionStmtInitializer(
    if (BeginStmt.isInvalid())
      return Data;
- 
+
 -  // TODO: Build 'constexpr auto iter = begin + decltype(begin - begin){i};'.
 -  S.Diag(ColonLoc, diag::err_iterating_expansion_stmt_unsupported);
 -  return Data;
@@ -15007,28 +15263,42 @@ index 779b7add08..f8bc726c20 100644
 +
 +  auto *Begin = S.BuildDeclRefExpr(Info.BeginVar, Info.BeginVar->getType(),
 +                                   VK_LValue, ColonLoc);
++  if (!Begin->getType()->isPointerType()) {
++    EnterExpressionEvaluationContext Unevaluated(
++        S, Sema::ExpressionEvaluationContext::Unevaluated);
++    ExprResult Difference = S.BuildBinOp(Scope, ColonLoc, BO_Sub, Begin, Begin);
++    if (Difference.isInvalid())
++      return Data;
++    auto *DiffType = S.Context.getTrivialTypeSourceInfo(
++        Difference.get()->getType(), ColonLoc);
++    ExprResult Converted = S.BuildCXXNamedCast(
++        ColonLoc, tok::kw_static_cast, DiffType, Index, {}, {});
++    if (Converted.isInvalid())
++      return Data;
++    Index = Converted.get();
++  }
 +  ExprResult BeginPlusI = S.BuildBinOp(Scope, ColonLoc, BO_Add, Begin, Index);
 +  if (BeginPlusI.isInvalid())
 +    return Data;
- 
+
 -#if 0 // This will be used once we support iterating expansion statements.
 -  // Store it in a variable.
 -  // See also Sema::BuildCXXForRangeBeginEndVars().
    const auto DepthStr = std::to_string(Scope->getDepth() / 2);
    IdentifierInfo *Name =
        S.PP.getIdentifierInfo(std::string("__iter") + DepthStr);
-@@ -233,7 +237,6 @@ static IterableExpansionStmtData TryBuildIterableExpansionStmtInitializer(
+@@ -233,7 +251,6 @@ static IterableExpansionStmtData TryBuildIterableExpansionStmtInitializer(
    Data.IterDecl = IterVarStmt.getAs<DeclStmt>();
    Data.TheState = IterableExpansionStmtData::IsIterableResult::Iterable;
    return Data;
 -#endif
  }
- 
+
  static StmtResult BuildDestructuringDecompositionDecl(
-@@ -255,21 +258,25 @@ static StmtResult BuildDestructuringDecompositionDecl(
+@@ -255,21 +272,25 @@ static StmtResult BuildDestructuringDecompositionDecl(
    if (!Arity)
      return StmtError();
- 
+
 -  QualType AutoRRef = S.Context.getAutoRRefDeductType();
 +  bool StoreValue = VarIsConstexpr && S.getLangOpts().ExpansionStatements;
 +  QualType BindingType = StoreValue ? S.Context.getAutoDeductType().withConst()
@@ -15040,7 +15310,7 @@ index 779b7add08..f8bc726c20 100644
          S.getPreprocessor().getIdentifierInfo("__u" + std::to_string(I)),
 -        AutoRRef));
 +        BindingType));
- 
+
 -  TypeSourceInfo *TSI = S.Context.getTrivialTypeSourceInfo(AutoRRef);
 +  TypeSourceInfo *TSI = S.Context.getTrivialTypeSourceInfo(BindingType);
    auto *DD =
@@ -15048,16 +15318,16 @@ index 779b7add08..f8bc726c20 100644
 -                                ColonLoc, AutoRRef, TSI, SC_Auto, Bindings);
 +                                ColonLoc, BindingType, TSI,
 +                               StoreValue ? SC_Static : SC_Auto, Bindings);
- 
+
    if (VarIsConstexpr)
      DD->setConstexpr(true);
 +  S.CurContext->addHiddenDecl(DD);
- 
+
    S.ApplyForRangeOrExpansionStatementLifetimeExtension(DD, LifetimeExtendTemps);
    S.AddInitializerToDecl(DD, ExpansionInitializer, false);
-@@ -410,6 +417,10 @@ StmtResult Sema::BuildNonEnumeratingCXXExpansionStmtPattern(
+@@ -410,6 +431,10 @@ StmtResult Sema::BuildNonEnumeratingCXXExpansionStmtPattern(
    }
- 
+
    if (Data.isIterable()) {
 +    EnterExpressionEvaluationContext Eval(
 +        *this, ExpansionVar->isConstexpr()
@@ -15066,10 +15336,10 @@ index 779b7add08..f8bc726c20 100644
      // Build '*iter'.
      auto *IterVar = cast<VarDecl>(Data.IterDecl->getSingleDecl());
      DeclRefExpr *IterDRE = BuildDeclRefExpr(
-@@ -606,40 +617,32 @@ Sema::ComputeExpansionSize(CXXExpansionStmtPattern *Expansion) {
+@@ -606,40 +631,70 @@ Sema::ComputeExpansionSize(CXXExpansionStmtPattern *Expansion) {
          ->getRangeExpr()
          ->getNumInits();
- 
+
 -  // [stmt.expand]p5.2 (CWG3131): N is the result of evaluating the expression
 -  //
 -  // [&] consteval {
@@ -15094,30 +15364,68 @@ index 779b7add08..f8bc726c20 100644
 +        false);
 +    if (!Info.isValid())
 +      return std::nullopt;
-+    ExprResult Size = BuildBinOp(getCurScope(), Loc, BO_Sub, Info.EndExpr,
-+                                 Info.BeginExpr);
-+    if (Size.isInvalid())
++    QualType Diff = Context.getPointerDiffType();
++    QualType FnType = Context.getFunctionType(Diff, {}, {});
++    auto *Fn = FunctionDecl::Create(
++        Context, Context.getTranslationUnitDecl(), Loc, Loc,
++        &Context.Idents.get("__expansion_size"), FnType, nullptr, SC_Static,
++        false, false, true, ConstexprSpecKind::Constexpr);
++    Fn->setImplicit();
++    ContextRAII FunctionContext(*this, Fn);
++    Info.BeginVar->setDeclContext(Fn);
++    Info.EndVar->setDeclContext(Fn);
++    auto *Count = VarDecl::Create(Context, Fn, Loc, Loc,
++                                  &Context.Idents.get("__count"), Diff,
++                                  Context.getTrivialTypeSourceInfo(Diff), SC_None);
++    Count->setInit(IntegerLiteral::Create(
++        Context, llvm::APInt(Context.getIntWidth(Diff), 0), Diff, Loc));
++    auto Ref = [&](VarDecl *V) {
++      return BuildDeclRefExpr(V, V->getType(), VK_LValue, Loc);
++    };
++    auto Test = BuildBinOp(getCurScope(), Loc, BO_NE, Ref(Info.BeginVar),
++                           Ref(Info.EndVar));
++    if (Test.isInvalid())
 +      return std::nullopt;
-+    Size = MaybeCreateExprWithCleanups(Size);
++    Test = CheckBooleanCondition(Loc, Test.get());
++    if (Test.isInvalid())
++      return std::nullopt;
++    auto Advance = BuildUnaryOp(getCurScope(), Loc, UO_PreInc, Ref(Info.BeginVar));
++    auto Increment = BuildUnaryOp(getCurScope(), Loc, UO_PreInc, Ref(Count));
++    if (Advance.isInvalid() || Increment.isInvalid())
++      return std::nullopt;
++    auto *Loop = new (Context) ForStmt(
++        Context, nullptr, MaybeCreateExprWithCleanups(Test).get(), nullptr,
++        MaybeCreateExprWithCleanups(Advance).get(), Increment.get(), Loc, Loc, Loc);
++    auto Declare = [&](VarDecl *V) {
++      return new (Context) DeclStmt(DeclGroupRef(V), Loc, Loc);
++    };
++    auto Value = DefaultLvalueConversion(Ref(Count));
++    Stmt *Body[] = {Declare(Info.BeginVar), Declare(Info.EndVar), Declare(Count),
++                    Loop, ReturnStmt::Create(Context, Loc, Value.get(), nullptr)};
++    Fn->setBody(CompoundStmt::Create(Context, Body, {}, Loc, Loc));
++    auto Callee = DefaultFunctionArrayConversion(
++        BuildDeclRefExpr(Fn, FnType, VK_LValue, Loc));
++    auto *Size = CallExpr::Create(Context, Callee.get(), {}, Diff, VK_PRValue,
++                                  Loc, {});
      Expr::EvalResult ER;
      SmallVector<PartialDiagnosticAt, 4> Notes;
      ER.Diag = &Notes;
 -    if (!Call.get()->EvaluateAsInt(ER, Context)) {
-+    if (!Size.get()->EvaluateAsInt(ER, Context, Expr::SE_NoSideEffects, true) ||
++    if (!Size->EvaluateAsInt(ER, Context, Expr::SE_NoSideEffects, true) ||
 +        ER.Val.getInt().isNegative() || ER.Val.getInt().getActiveBits() > 20) {
        Diag(Loc, diag::err_expansion_size_expr_not_ice);
        for (const auto &[Location, PDiag] : Notes)
          Diag(Location, PDiag);
        return std::nullopt;
      }
- 
+
 -    // It shouldn't be possible for this to be negative since we compute this
 -    // via the built-in '++' on a ptrdiff_t.
 -    assert(ER.Val.getInt().isNonNegative());
      return ER.Val.getInt().getZExtValue();
 -#endif
    }
- 
+
    assert(Expansion->isDestructuring());
 diff --git a/clang/lib/Sema/SemaExpr.cpp b/clang/lib/Sema/SemaExpr.cpp
 index 5d4c5ff7d5..2e1be3aba3 100644
@@ -17690,10 +17998,40 @@ index f0dd90fd22..02f2bc0fa4 100644
      }
  
 diff --git a/clang/lib/Serialization/ASTReaderDecl.cpp b/clang/lib/Serialization/ASTReaderDecl.cpp
-index 4d5c8648fe..20798657e5 100644
+index 4d5c8648fe..c61050bed9 100644
 --- a/clang/lib/Serialization/ASTReaderDecl.cpp
 +++ b/clang/lib/Serialization/ASTReaderDecl.cpp
-@@ -1900,6 +1900,9 @@ void ASTDeclReader::VisitNamespaceAliasDecl(NamespaceAliasDecl *D) {
+@@ -1540,7 +1540,11 @@ void ASTDeclReader::VisitObjCPropertyImplDecl(ObjCPropertyImplDecl *D) {
+
+ void ASTDeclReader::VisitFieldDecl(FieldDecl *FD) {
+   VisitDeclaratorDecl(FD);
+-  FD->Mutable = Record.readInt();
++  unsigned Flags = Record.readInt();
++  FD->Mutable = Flags & 1;
++  if (Flags & 2)
++    Reader.getContext().EnumeratorSpecs[FD] =
++        readDeclAs<UnnamedGlobalConstantDecl>();
+
+   unsigned Bits = Record.readInt();
+   FD->StorageKind = Bits >> 1;
+@@ -1746,10 +1750,14 @@ void ASTDeclReader::VisitParmVarDecl(ParmVarDecl *PD) {
+   PD->ParmVarDeclBits.IsKNRPromoted = ParmVarDeclBits.getNextBit();
+
+   PD->ParmVarDeclBits.HasInheritedDefaultArg = ParmVarDeclBits.getNextBit();
+-  if (ParmVarDeclBits.getNextBit()) // hasUninstantiatedDefaultArg.
++  bool HasUninstantiatedDefault = ParmVarDeclBits.getNextBit();
++  bool HasExplicitObject = ParmVarDeclBits.getNextBit();
++  if (ParmVarDeclBits.getNextBit())
++    Reader.getContext().ParameterVariables[PD] = readDeclAs<ParmVarDecl>();
++  if (HasUninstantiatedDefault)
+     PD->setUninstantiatedDefaultArg(Record.readExpr());
+
+-  if (ParmVarDeclBits.getNextBit()) // Valid explicit object parameter
++  if (HasExplicitObject)
+     PD->ExplicitObjectParameterIntroducerLoc = Record.readSourceLocation();
+
+   // FIXME: If this is a redeclaration of a function from another module, handle
+@@ -1900,6 +1908,9 @@ void ASTDeclReader::VisitNamespaceAliasDecl(NamespaceAliasDecl *D) {
    D->IdentLoc = readSourceLocation();
    D->QualifierLoc = Record.readNestedNameSpecifierLoc();
    D->Namespace = readDeclAs<NamespaceBaseDecl>();
@@ -17703,7 +18041,7 @@ index 4d5c8648fe..20798657e5 100644
    mergeRedeclarable(D, Redecl);
  }
  
-@@ -1962,6 +1965,7 @@ void ASTDeclReader::VisitUsingDirectiveDecl(UsingDirectiveDecl *D) {
+@@ -1962,6 +1973,7 @@ void ASTDeclReader::VisitUsingDirectiveDecl(UsingDirectiveDecl *D) {
    D->QualifierLoc = Record.readNestedNameSpecifierLoc();
    D->NominatedNamespace = readDeclAs<NamedDecl>();
    D->CommonAncestor = readDeclAs<DeclContext>();
@@ -17711,7 +18049,7 @@ index 4d5c8648fe..20798657e5 100644
  }
  
  void ASTDeclReader::VisitUnresolvedUsingValueDecl(UnresolvedUsingValueDecl *D) {
-@@ -2167,9 +2171,25 @@ void ASTDeclMerger::MergeDefinitionData(
+@@ -2167,9 +2179,25 @@ void ASTDeclMerger::MergeDefinitionData(
      }
    }
  
@@ -17862,10 +18200,53 @@ index b64cbf5ea0..8e15772c29 100644
      case NestedNameSpecifier::Kind::Namespace:
        AddDeclRef(Qualifier.getAsNamespaceAndPrefix().Namespace);
 diff --git a/clang/lib/Serialization/ASTWriterDecl.cpp b/clang/lib/Serialization/ASTWriterDecl.cpp
-index d8f5ed9afd..06011add34 100644
+index d8f5ed9afd..825996edb6 100644
 --- a/clang/lib/Serialization/ASTWriterDecl.cpp
 +++ b/clang/lib/Serialization/ASTWriterDecl.cpp
-@@ -1569,7 +1569,10 @@ void ASTDeclWriter::VisitNamespaceAliasDecl(NamespaceAliasDecl *D) {
+@@ -1198,7 +1198,11 @@ void ASTDeclWriter::VisitObjCPropertyImplDecl(ObjCPropertyImplDecl *D) {
+
+ void ASTDeclWriter::VisitFieldDecl(FieldDecl *D) {
+   VisitDeclaratorDecl(D);
+-  Record.push_back(D->isMutable());
++  const auto &Specs = Record.getASTContext().EnumeratorSpecs;
++  auto Spec = Specs.find(D);
++  Record.push_back(D->isMutable() | ((Spec != Specs.end()) << 1));
++  if (Spec != Specs.end())
++    Record.AddDeclRef(Spec->second);
+
+   Record.push_back((D->StorageKind << 1) | D->BitField);
+   if (D->StorageKind == FieldDecl::ISK_CapturedVLAType)
+@@ -1224,7 +1228,7 @@ void ASTDeclWriter::VisitFieldDecl(FieldDecl *D) {
+       !D->hasExtInfo() &&
+       !ObjCIvarDecl::classofKind(D->getKind()) &&
+       !ObjCAtDefsFieldDecl::classofKind(D->getKind()) &&
+-      D->getDeclName())
++      D->getDeclName() && Spec == Specs.end())
+     AbbrevToUse = Writer.getDeclFieldAbbrev();
+
+   Code = serialization::DECL_FIELD;
+@@ -1382,7 +1386,11 @@ void ASTDeclWriter::VisitParmVarDecl(ParmVarDecl *D) {
+   ParmVarDeclBits.addBit(D->hasInheritedDefaultArg());
+   ParmVarDeclBits.addBit(D->hasUninstantiatedDefaultArg());
+   ParmVarDeclBits.addBit(D->getExplicitObjectParamThisLoc().isValid());
++  auto *Variable = Record.getASTContext().ParameterVariables.lookup(D);
++  ParmVarDeclBits.addBit(Variable != nullptr);
+   Record.push_back(ParmVarDeclBits);
++  if (Variable)
++    Record.AddDeclRef(Variable);
+
+   if (D->hasUninstantiatedDefaultArg())
+     Record.AddStmt(D->getUninstantiatedDefaultArg());
+@@ -1397,7 +1405,7 @@ void ASTDeclWriter::VisitParmVarDecl(ParmVarDecl *D) {
+       !D->hasExtInfo() && D->getStorageClass() == 0 && !D->isInvalidDecl() &&
+       !D->isTopLevelDeclInObjCContainer() &&
+       D->getInitStyle() == VarDecl::CInit && // Can params have anything else?
+-      D->getInit() == nullptr)               // No default expr.
++      D->getInit() == nullptr && !Variable)
+     AbbrevToUse = Writer.getDeclParmVarAbbrev();
+
+   // Check things we know are true of *every* PARM_VAR_DECL, which is more than
+@@ -1569,7 +1577,10 @@ void ASTDeclWriter::VisitNamespaceAliasDecl(NamespaceAliasDecl *D) {
    Record.AddSourceLocation(D->getNamespaceLoc());
    Record.AddSourceLocation(D->getTargetNameLoc());
    Record.AddNestedNameSpecifierLoc(D->getQualifierLoc());
@@ -17877,7 +18258,7 @@ index d8f5ed9afd..06011add34 100644
    Code = serialization::DECL_NAMESPACE_ALIAS;
  }
  
-@@ -1637,6 +1640,7 @@ void ASTDeclWriter::VisitUsingDirectiveDecl(UsingDirectiveDecl *D) {
+@@ -1637,6 +1648,7 @@ void ASTDeclWriter::VisitUsingDirectiveDecl(UsingDirectiveDecl *D) {
    Record.AddNestedNameSpecifierLoc(D->getQualifierLoc());
    Record.AddDeclRef(D->getNominatedNamespace());
    Record.AddDeclRef(dyn_cast<Decl>(D->getCommonAncestor()));
@@ -18169,10 +18550,10 @@ index 0000000000..dbfb1946f1
 +// CHECK: %[[OUTPUT:[^ ]+]] = call {{.*}}i32 @[[READ]](i32 {{.*}}%[[INPUT]])
 +// CHECK: store i32 %[[OUTPUT]], ptr @initial_amount
 diff --git a/clang/test/CodeGenCXX/reflection-mangle-itanium.cpp b/clang/test/CodeGenCXX/reflection-mangle-itanium.cpp
-index a6266165e7..70d33bfaa4 100644
+index a6266165e7..5cdc538485 100644
 --- a/clang/test/CodeGenCXX/reflection-mangle-itanium.cpp
 +++ b/clang/test/CodeGenCXX/reflection-mangle-itanium.cpp
-@@ -1,7 +1,194 @@
+@@ -1,7 +1,204 @@
 -// RUN: %clang_cc1 -std=c++26 -freflection -triple x86_64-unknown-linux-gnu \
 -// RUN:   -emit-llvm -o - %s -verify
 +// RUN: %clang_cc1 -std=c++26 -freflection -triple x86_64-unknown-linux-gnu -fblocks \
@@ -18185,7 +18566,7 @@ index a6266165e7..70d33bfaa4 100644
 +
 +template <auto A>
 +void foo () {}
- 
+
  int main() {
 -  (void)(^^int); // expected-error {{cannot compile this scalar expression yet}}
 +  foo <info {}> ();
@@ -18370,15 +18751,25 @@ index a6266165e7..70d33bfaa4 100644
 +template void foo<__builtin_meta_reflect_constant(^^const int *, &next_end)>();
 +// CHECK-DAG: define weak_odr void @_Z3fooITnDaLDmvl{{.*}}balances{{.*}}4pE
 +// CHECK-DAG: define weak_odr void @_Z3fooITnDaLDmvl{{.*}}balances{{.*}}8pE
++
++namespace N {
++template<class T> void f(T);
++template<class T> void f(T *);
++}
++template<decltype(^^int)> void overload() {}
++template void overload<__builtin_meta_member_at(^^N, 0)>();
++template void overload<__builtin_meta_member_at(^^N, 1)>();
++// CHECK-DAG: define weak_odr void @_Z8overloadILDmftN1N1fET_EEvv
++// CHECK-DAG: define weak_odr void @_Z8overloadILDmftN1N1fEPT_EEvv
 diff --git a/clang/test/CodeGenCXX/reflection-mangle-ms.cpp b/clang/test/CodeGenCXX/reflection-mangle-ms.cpp
-index 327bc0111b..4cad0a8192 100644
+index 327bc0111b..367afdfe65 100644
 --- a/clang/test/CodeGenCXX/reflection-mangle-ms.cpp
 +++ b/clang/test/CodeGenCXX/reflection-mangle-ms.cpp
-@@ -1,7 +1,69 @@
+@@ -1,7 +1,79 @@
 -// RUN: %clang_cc1 -std=c++26 -freflection -triple x86_64-pc-windows-msvc \
 -// RUN:   -emit-llvm -o - %s -verify
 +// RUN: %clang_cc1 -internal-isystem %resource_dir/cxx -std=c++26 -freflection -triple x86_64-pc-windows-msvc -emit-llvm -o - %s | FileCheck %s
- 
+
 -int main() {
 -  (void)(^^int); // expected-error {{cannot compile this scalar expression yet}}
 -  return 0;
@@ -18429,7 +18820,7 @@ index 327bc0111b..4cad0a8192 100644
 +  last<std::meta::reflect_constant(&rows[1].key + 1)>();
 +  load<std::meta::reflect_object(pair.north::Lane::value)>();
 +  load<std::meta::reflect_object(pair.south::Lane::value)>();
- }
++}
 +
 +// CHECK-DAG: define {{.*}}load{{.*}}$RO{{.*}}F1?slots@@3USlots@@B0@
 +// CHECK-DAG: define {{.*}}load{{.*}}$RO{{.*}}F1?slots@@3USlots@@BA@
@@ -18449,6 +18840,16 @@ index 327bc0111b..4cad0a8192 100644
 +// CHECK: load i32, ptr getelementptr {{.*}}(i8, ptr @rows, i64 8)
 +// CHECK-DAG: define {{.*}}load{{.*}}$RO{{.*}}pair{{.*}}Lane@north@@
 +// CHECK-DAG: define {{.*}}load{{.*}}$RO{{.*}}pair{{.*}}Lane@south@@
++
++namespace N {
++template<class T> void f(T);
++template<class T> void f(T *);
+ }
++template<decltype(^^int)> void overload() {}
++template void overload<__builtin_meta_member_at(^^N, 0)>();
++template void overload<__builtin_meta_member_at(^^N, 1)>();
++// CHECK-DAG: define {{.*}}overload@$$RDT?f@N@@YAX?<TTPT_0_0>@@Z
++// CHECK-DAG: define {{.*}}overload@$$RDT?f@N@@YAXPEA?<TTPT_0_0>@@Z
 diff --git a/clang/test/Driver/cxx-header-search.cpp b/clang/test/Driver/cxx-header-search.cpp
 new file mode 100644
 index 0000000000..2296424fa7
@@ -18499,22 +18900,27 @@ index 0000000000..2296424fa7
 +// CHECK-NONE-SAME: "-resource-dir" "[[RESOURCE_DIR:[^"]+]]"
 +// CHECK-NONE-NOT: "-internal-isystem" "[[RESOURCE_DIR]]{{/|\\\\}}include{{/|\\\\}}cxx"
 diff --git a/clang/test/Driver/reflection-requires-cxx26.cpp b/clang/test/Driver/reflection-requires-cxx26.cpp
-index 276b3c478c..c7cd6a8e72 100644
+index 276b3c478c..01c79a2a10 100644
 --- a/clang/test/Driver/reflection-requires-cxx26.cpp
 +++ b/clang/test/Driver/reflection-requires-cxx26.cpp
-@@ -1,3 +1,15 @@
+@@ -1,3 +1,20 @@
  // RUN: not %clangxx -fsyntax-only -std=c++23 -Xclang -freflection %s 2>&1 | FileCheck %s
-+// RUN: %clangxx -std=c++26 -freflection -nostdinc++ -fsyntax-only %s
++// RUN: %clangxx -std=c++26 -freflection -fattribute-reflection -fentity-proxy-reflection -nostdinc++ -fsyntax-only %s
++// RUN: %clangxx -std=c++26 -fattribute-reflection -fentity-proxy-reflection -nostdinc++ -fsyntax-only %s -DDISABLED
 +// RUN: %clangxx -std=c++26 -freflection -fno-reflection -nostdinc++ -fsyntax-only %s -DDISABLED
  //
  // CHECK: error: option '-freflection' is only supported when compiling in C++26 mode
 +
 +#ifdef DISABLED
++static_assert(!__has_feature(attribute_reflection));
++static_assert(!__has_feature(entity_proxy_reflection));
 +#ifdef __cpp_impl_reflection
 +#error "reflection disabled"
 +#endif
 +#else
 +#include <version>
++static_assert(__has_feature(attribute_reflection));
++static_assert(__has_feature(entity_proxy_reflection));
 +static_assert(__cpp_impl_reflection == 202506L);
 +static_assert(__cpp_lib_reflection == 202506L);
 +#endif
@@ -18540,10 +18946,10 @@ index 0000000000..95815f490a
 +static_assert(sizeof(Frame<[:field:] + 1>) == length + 1);
 diff --git a/clang/test/Headers/meta.cpp b/clang/test/Headers/meta.cpp
 new file mode 100644
-index 0000000000..dba9d3b3e9
+index 0000000000..e2ff1cd0b1
 --- /dev/null
 +++ b/clang/test/Headers/meta.cpp
-@@ -0,0 +1,1460 @@
+@@ -0,0 +1,1461 @@
 +// RUN: %clang_cc1 -internal-isystem %resource_dir/cxx %s -triple x86_64-unknown-linux -std=c++26 -freflection -fsyntax-only -verify=expected,std
 +// RUN: %clang_cc1 -internal-isystem %resource_dir/cxx %s -triple x86_64-unknown-linux -std=c++26 -freflection -fexperimental-new-constant-interpreter -fsyntax-only -verify=expected,std
 +// RUN: %clang_cc1 -internal-isystem %resource_dir/cxx %s -triple x86_64-unknown-linux -std=c++26 -freflection -fsyntax-only -verify=expected,builtin -DUSE_BUILTIN
@@ -19494,6 +19900,7 @@ index 0000000000..dba9d3b3e9
 +static_assert(Stable<Normalized, 1> && !Stable<Normalized, -1>);
 +static_assert(!Stable<Changing, 1>);
 +constexpr Normalized negative{-1};
++static_assert(reflect_constant(negative) == reflect_constant(Normalized{0}));
 +constexpr Noncopyable locked{42};
 +static_assert(!Readable<^^locked>);
 +static_assert(constant_of(^^negative) == reflect_constant(Normalized{0}));
@@ -20832,17 +21239,17 @@ index 0000000000..a6e96e9901
 +}
 diff --git a/clang/test/PCH/reflection.cpp b/clang/test/PCH/reflection.cpp
 new file mode 100644
-index 0000000000..7df92f8e97
+index 0000000000..71cdecf508
 --- /dev/null
 +++ b/clang/test/PCH/reflection.cpp
-@@ -0,0 +1,239 @@
-+// RUN: %clang_cc1 -std=c++26 -freflection -include %S/reflection_include.h -fsyntax-only -verify %s
-+// RUN: %clang_cc1 -std=c++26 -freflection -x c++-header %S/reflection_include.h -emit-pch -o %t
-+// RUN: %clang_cc1 -std=c++26 -freflection -include-pch %t -fsyntax-only -verify %s
-+// RUN: %clang_cc1 -std=c++26 -freflection -fexperimental-new-constant-interpreter -include %S/reflection_include.h -fsyntax-only -verify %s
-+// RUN: %clang_cc1 -std=c++26 -freflection -fexperimental-new-constant-interpreter -x c++-header %S/reflection_include.h -emit-pch -o %t.new
-+// RUN: %clang_cc1 -std=c++26 -freflection -fexperimental-new-constant-interpreter -include-pch %t.new -fsyntax-only -verify %s
-+// RUN: %clang_cc1 -std=c++26 -freflection -include-pch %t -ast-print %s | FileCheck %s
+@@ -0,0 +1,291 @@
++// RUN: %clang_cc1 -std=c++26 -freflection -fparameter-reflection -include %S/reflection_include.h -fsyntax-only -verify %s
++// RUN: %clang_cc1 -std=c++26 -freflection -fparameter-reflection -x c++-header %S/reflection_include.h -emit-pch -o %t
++// RUN: %clang_cc1 -std=c++26 -freflection -fparameter-reflection -include-pch %t -fsyntax-only -verify %s
++// RUN: %clang_cc1 -std=c++26 -freflection -fparameter-reflection -fexperimental-new-constant-interpreter -include %S/reflection_include.h -fsyntax-only -verify %s
++// RUN: %clang_cc1 -std=c++26 -freflection -fparameter-reflection -fexperimental-new-constant-interpreter -x c++-header %S/reflection_include.h -emit-pch -o %t.new
++// RUN: %clang_cc1 -std=c++26 -freflection -fparameter-reflection -fexperimental-new-constant-interpreter -include-pch %t.new -fsyntax-only -verify %s
++// RUN: %clang_cc1 -std=c++26 -freflection -fparameter-reflection -include-pch %t -ast-print %s | FileCheck %s
 +// expected-no-diagnostics
 +// CHECK: debit_amount = row.[:debit_side:]::units
 +// CHECK: return entry->[:Side:]::read();
@@ -21075,12 +21482,64 @@ index 0000000000..7df92f8e97
 +static_assert(__is_same(journal::Table<posting::Debit>::Entry, posting::Debit));
 +constexpr journal::Table<posting::Credit> receipt{{{42}, 7}};
 +static_assert(receipt.item.fee == 7 && receipt.item.units == 42);
++
++namespace invocation {
++constexpr int next(int n) { return n + 1; }
++consteval info invoke(info arg) {
++  return __builtin_meta_reflect_invoke(^^next, &arg, 1);
++}
++consteval bool check() {
++  int local = 41;
++  int answer = 42;
++  info expected = __builtin_meta_reflect_constant(^^int, &answer);
++  return invoke(__builtin_meta_reflect_constant(^^int, &local)) == expected &&
++         invoke(^^local) == expected;
++}
++static_assert(check());
++}
++
++namespace persisted {
++static_assert(__builtin_meta_is_function_parameter(parameter));
++static_assert(__builtin_meta_has_default_argument(parameter));
++template<info> struct key {};
++template<info R> concept HasVariable = requires {
++  typename key<__builtin_meta_variable_of(R)>;
++};
++static_assert(!HasVariable<parameter>);
++void submit(int count) {
++  static_assert(__builtin_meta_variable_of(parameter) == ^^count);
++}
++
++void schedule(int n);
++constexpr info saved = __builtin_meta_parameter_at(^^schedule, 0);
++static_assert(!__builtin_meta_has_default_argument(saved));
++void schedule(int n = 7);
++static_assert(__builtin_meta_has_default_argument(saved));
++static_assert(saved == __builtin_meta_parameter_at(^^schedule, 0));
++
++template<class T> void dispatch(T value = T{});
++template<> void dispatch<int>(int);
++constexpr info argument = __builtin_meta_parameter_at(^^dispatch<int>, 0);
++static_assert(__builtin_meta_has_default_argument(argument));
++static_assert(parameter == __builtin_meta_parameter_at(^^submit, 0));
++constexpr int eight = 8;
++constexpr info other = __builtin_meta_enumerator_spec(
++    field, __builtin_meta_reflect_constant(^^int, &eight));
++static_assert(ready != other && field != __builtin_meta_enumerator_spec(field, info{}));
++static_assert(!__is_same(key<ready>, key<other>));
++enum class State;
++consteval {
++  info members[] = {ready, next};
++  __builtin_meta_define_enum(^^State, members, 2, true);
++}
++static_assert(int(State::ready) == 7 && int(State::next) == 8);
++}
 diff --git a/clang/test/PCH/reflection_include.h b/clang/test/PCH/reflection_include.h
 new file mode 100644
-index 0000000000..6f26d6d750
+index 0000000000..353f97d85b
 --- /dev/null
 +++ b/clang/test/PCH/reflection_include.h
-@@ -0,0 +1,332 @@
+@@ -0,0 +1,343 @@
 +using info = decltype(^^int);
 +namespace posting {
 +struct Amount {
@@ -21412,6 +21871,17 @@ index 0000000000..6f26d6d750
 +  Entry item;
 +};
 +static_assert(__is_same(Table<posting::Debit>::Entry, posting::Debit));
++}
++
++namespace persisted {
++void submit(int count = 1);
++constexpr info parameter = __builtin_meta_parameter_at(^^submit, 0);
++constexpr int seven = 7;
++constexpr info field = __builtin_meta_data_member_spec(^^int, "ready", -1, -1, false);
++constexpr info ready = __builtin_meta_enumerator_spec(
++    field, __builtin_meta_reflect_constant(^^int, &seven));
++constexpr info next = __builtin_meta_enumerator_spec(
++    __builtin_meta_data_member_spec(^^int, "next", -1, -1, false), info{});
 +}
 diff --git a/clang/test/Parser/parsing-reflection.cpp b/clang/test/Parser/parsing-reflection.cpp
 index 4eabe7d868..bae0af8b09 100644
@@ -21874,12 +22344,27 @@ index 4eabe7d868..bae0af8b09 100644
 +  return template [:Templates:](1); // expected-error {{expression contains unexpanded parameter pack 'Templates'}}
  }
 +} // namespace SplicePacks
+diff --git a/clang/test/Sema/reflection-integers.cpp b/clang/test/Sema/reflection-integers.cpp
+new file mode 100644
+index 0000000000..35f5f1ae70
+--- /dev/null
++++ b/clang/test/Sema/reflection-integers.cpp
+@@ -0,0 +1,9 @@
++// RUN: %clang_cc1 -triple avr -std=c++26 -freflection -fexperimental-new-constant-interpreter -fsyntax-only %s
++// RUN: %clang_cc1 -triple x86_64-unknown-linux -std=c++26 -freflection -fexperimental-new-constant-interpreter -fsyntax-only %s
++
++struct Packet;
++consteval {
++  auto field = __builtin_meta_data_member_spec(^^unsigned, "flags", -1, 3, false);
++  __builtin_meta_define_aggregate(^^Packet, &field, 1);
++}
++static_assert(__builtin_meta_nonstatic_data_member_at(^^Packet, 0) == ^^Packet::flags);
 diff --git a/clang/test/Sema/reflection-meta-info.fail.cpp b/clang/test/Sema/reflection-meta-info.fail.cpp
 new file mode 100644
-index 0000000000..79307ff412
+index 0000000000..2e2ad1c61c
 --- /dev/null
 +++ b/clang/test/Sema/reflection-meta-info.fail.cpp
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,335 @@
 +// RUN: %clang_cc1 %s -std=c++26 -freflection -Wno-vla-cxx-extension -fsyntax-only -verify
 +// RUN: %clang_cc1 %s -std=c++26 -freflection -fexperimental-new-constant-interpreter -Wno-vla-cxx-extension -fsyntax-only -verify
 +
@@ -22020,24 +22505,34 @@ index 0000000000..79307ff412
 +template struct Ledger<long>::Entry;
 +static_assert(Ledger<long>::Entry{42}.debit == 42);
 +
++enum StagedEnum : int;
++constexpr info staged_item = __builtin_meta_enumerator_spec(
++    __builtin_meta_data_member_spec(^^int, "published", -1, -1, false), info{});
 +struct Staged;
++template<class T> struct Wrapper { T value; };
 +template<class T> struct Fallback { T value; };
 +consteval { // expected-error {{consteval block is not a constant expression}}
 +  auto field = __builtin_meta_data_member_spec(^^char, "scratch", -1, -1, false);
 +  __builtin_meta_define_aggregate(^^Staged, &field, 1);
 +  __builtin_meta_define_aggregate(^^Fallback<long>, &field, 1);
-+  if (__builtin_meta_size_of(^^Staged) != 1 ||
++  if (__builtin_meta_size_of(^^Wrapper<Staged>) != 1 ||
++      __builtin_meta_size_of(^^Staged) != 1 ||
 +      __builtin_meta_size_of(^^Fallback<long>) != 1)
 +    __builtin_unreachable();
++  __builtin_meta_define_enum(^^StagedEnum, &staged_item, 1, false);
 +  __builtin_meta_define_aggregate(^^Staged, nullptr, 0); // expected-note {{requires an incomplete, unqualified class type}}
 +}
 +static_assert(!__builtin_meta_is_complete_type(^^Staged));
 +static_assert(Fallback<long>{42}.value == 42);
 +static_assert(sizeof(Fallback<long>) == sizeof(long));
 +consteval {
++  __builtin_meta_define_enum(^^StagedEnum, &staged_item, 1, false);
 +  auto field = __builtin_meta_data_member_spec(^^long, "balance", -1, -1, false);
 +  __builtin_meta_define_aggregate(^^Staged, &field, 1);
 +}
++static_assert(__builtin_meta_size_of(^^Wrapper<Staged>) == sizeof(long));
++static_assert(__builtin_meta_alignment_of(^^Wrapper<Staged>) == alignof(long));
++static_assert(published == StagedEnum::published);
 +static_assert(sizeof(Staged) == sizeof(long) && Staged{42}.balance == 42);
 +
 +namespace std::meta {
@@ -22207,14 +22702,14 @@ index 0000000000..79307ff412
 +}
 diff --git a/clang/test/Sema/reflection-meta-info.pass.cpp b/clang/test/Sema/reflection-meta-info.pass.cpp
 new file mode 100644
-index 0000000000..bcceeab088
+index 0000000000..806440c6c1
 --- /dev/null
 +++ b/clang/test/Sema/reflection-meta-info.pass.cpp
-@@ -0,0 +1,582 @@
-+// RUN: %clang_cc1 %s -triple x86_64-unknown-linux-gnu -std=c++26 -freflection -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify
-+// RUN: %clang_cc1 %s -triple x86_64-unknown-linux-gnu -std=c++26 -freflection -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify -fexperimental-new-constant-interpreter
-+// RUN: %clang_cc1 %s -triple x86_64-pc-windows-msvc -std=c++26 -freflection -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify
-+// RUN: %clang_cc1 %s -triple x86_64-pc-windows-msvc -std=c++26 -freflection -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify -fexperimental-new-constant-interpreter
+@@ -0,0 +1,626 @@
++// RUN: %clang_cc1 %s -triple x86_64-unknown-linux-gnu -std=c++26 -freflection -fexpansion-statements -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify
++// RUN: %clang_cc1 %s -triple x86_64-unknown-linux-gnu -std=c++26 -freflection -fexpansion-statements -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify -fexperimental-new-constant-interpreter
++// RUN: %clang_cc1 %s -triple x86_64-pc-windows-msvc -std=c++26 -freflection -fexpansion-statements -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify
++// RUN: %clang_cc1 %s -triple x86_64-pc-windows-msvc -std=c++26 -freflection -fexpansion-statements -fblocks -fenable-matrix -fms-extensions -fexperimental-overflow-behavior-types -fsyntax-only -verify -fexperimental-new-constant-interpreter
 +// expected-no-diagnostics
 +
 +typedef int int32_t;
@@ -22793,6 +23288,50 @@ index 0000000000..bcceeab088
 +static_assert(expanded_lambdas<Int, float>());
 +
 +}
++
++namespace difference_type {
++struct Iterator {
++  int n;
++  constexpr int operator*() const { return n; }
++  constexpr Iterator &operator++() { ++n; return *this; }
++  constexpr bool operator!=(Iterator other) const { return n != other.n; }
++  constexpr int operator-(Iterator other) const { return n - other.n; }
++  constexpr Iterator operator+(int offset) const { return {n + offset}; }
++  Iterator operator+(long) const = delete;
++  Iterator operator+(long long) const = delete;
++};
++struct Range {
++  constexpr Iterator begin() const { return {1}; }
++  constexpr Iterator end() const { return {4}; }
++};
++constexpr int sum() {
++  int result = 0;
++  template for (constexpr int value : Range{})
++    result += value;
++  return result;
++}
++static_assert(sum() == 6);
++}
++
++namespace sentinel_range {
++constexpr int values[] = {2, 3, 5};
++struct Sentinel {
++  friend constexpr bool operator!=(const int *p, Sentinel) {
++    return p != values + 3;
++  }
++};
++struct Range {
++  constexpr const int *begin() const { return values; }
++  constexpr Sentinel end() const { return {}; }
++};
++constexpr int sum() {
++  int result = 0;
++  template for (constexpr int value : Range{})
++    result += value;
++  return result;
++}
++static_assert(sum() == 10);
++}
 diff --git a/clang/test/SemaCXX/builtin-metafunctions.cpp b/clang/test/SemaCXX/builtin-metafunctions.cpp
 new file mode 100644
 index 0000000000..622135f2aa
@@ -22917,16 +23456,16 @@ index 6e30ffd6b3..bf641c27f8 100644
  #define IMAGE_TYPE(ImgType, Id, SingletonId, Access, Suffix)                   \
    case BuiltinType::Id:
 diff --git a/clang/unittests/AST/ASTImporterTest.cpp b/clang/unittests/AST/ASTImporterTest.cpp
-index 503f5da8af..1e945d1d18 100644
+index 503f5da8af..9a3b61aff6 100644
 --- a/clang/unittests/AST/ASTImporterTest.cpp
 +++ b/clang/unittests/AST/ASTImporterTest.cpp
-@@ -696,6 +696,95 @@ TEST_P(ImportType, ImportUsingType) {
+@@ -696,6 +696,129 @@ TEST_P(ImportType, ImportUsingType) {
                   cxxNewExpr(hasType(pointerType(pointee(usingType())))))));
  }
- 
+
 +struct ImportReflection : ASTImporterOptionSpecificTestBase {
 +  std::vector<std::string> getExtraArgs() const override {
-+    return {"-Xclang", "-freflection"};
++    return {"-Xclang", "-freflection", "-Xclang", "-fparameter-reflection"};
 +  }
 +};
 +
@@ -22983,6 +23522,40 @@ index 503f5da8af..1e945d1d18 100644
 +            ToTSI->getType().getCanonicalType().getAsOpaquePtr());
 +}
 +
++TEST_P(ImportReflection, ImportEnumeratorAndParameter) {
++  Decl *FromTU = getTuDecl(R"(
++    using info = decltype(^^int);
++    void submit(int count = 1);
++    constexpr info parameter = __builtin_meta_parameter_at(^^submit, 0);
++    constexpr int seven = 7;
++    constexpr info field = __builtin_meta_data_member_spec(^^int, "ready", -1, -1, false);
++    constexpr info ready = __builtin_meta_enumerator_spec(
++        field, __builtin_meta_reflect_constant(^^int, &seven));
++    template<info, info> struct S {};
++    using declToImport = S<ready, parameter>;
++  )", Lang_CXX26);
++  auto *From = FirstDeclMatcher<TypeAliasDecl>().match(
++      FromTU, typeAliasDecl(hasName("declToImport")));
++  ASSERT_TRUE(From);
++  auto *To = Import(From, Lang_CXX26);
++  ASSERT_TRUE(To);
++  auto &Ctx = To->getASTContext();
++  auto *Spec = cast<ClassTemplateSpecializationDecl>(
++      To->getUnderlyingType()->getAsCXXRecordDecl());
++  auto Operand = [&](unsigned I) {
++    return Spec->getTemplateArgs()[I].getAsStructuralValue()
++        .getReflectionOpaqueOperand();
++  };
++  auto *Value = Ctx.EnumeratorSpecs.lookup(static_cast<const FieldDecl *>(Operand(0)));
++  ASSERT_TRUE(Value);
++  EXPECT_EQ(7, Value->getValue().getInt().getSExtValue());
++  auto *Param = static_cast<const ParmVarDecl *>(Operand(1));
++  auto *Var = Ctx.ParameterVariables.lookup(Param);
++  ASSERT_TRUE(Var);
++  EXPECT_EQ(Var, cast<FunctionDecl>(Param->getDeclContext())->getParamDecl(0));
++  EXPECT_EQ(Param, Ctx.ReflectedParameters.lookup(Var));
++}
++
 +TEST_P(ImportReflection, ImportReflectionAPValueAsNullReflection) {
 +  Decl *FromTU = getTuDecl(
 +      R"(
@@ -23016,16 +23589,16 @@ index 503f5da8af..1e945d1d18 100644
  TEST_P(ImportDecl, ImportFunctionTemplateDecl) {
    MatchVerifier<Decl> Verifier;
    testImport("template <typename T> void declToImport() { };", Lang_CXX03, "",
-@@ -10873,6 +10962,9 @@ INSTANTIATE_TEST_SUITE_P(ParameterizedTests, ImportInjectedClassNameType,
+@@ -10873,6 +10996,9 @@ INSTANTIATE_TEST_SUITE_P(ParameterizedTests, ImportInjectedClassNameType,
  INSTANTIATE_TEST_SUITE_P(ParameterizedTests, ImportMatrixType,
                           DefaultTestValuesForRunOptions);
- 
+
 +INSTANTIATE_TEST_SUITE_P(ParameterizedTests, ImportReflection,
 +                         DefaultTestValuesForRunOptions);
 +
  INSTANTIATE_TEST_SUITE_P(ParameterizedTests, ImportTemplateParmDeclDefaultValue,
                           DefaultTestValuesForRunOptions);
- 
+
 diff --git a/clang/utils/TableGen/ClangBuiltinsEmitter.cpp b/clang/utils/TableGen/ClangBuiltinsEmitter.cpp
 index 22c81522f9..259df92756 100644
 --- a/clang/utils/TableGen/ClangBuiltinsEmitter.cpp
@@ -23038,18 +23611,6 @@ index 22c81522f9..259df92756 100644
                                 .Case("ucontext_t", "K")
                                 .Case("uint8_t", "UBi")
                                 .Case("uint16_t", "UTi")
-diff --git a/libcxx/include/CMakeLists.txt b/libcxx/include/CMakeLists.txt
-index b40f586161..ea78041587 100644
---- a/libcxx/include/CMakeLists.txt
-+++ b/libcxx/include/CMakeLists.txt
-@@ -1029,6 +1029,7 @@ set(files
-   experimental/__simd/vec_ext.h
-   experimental/iterator
-   experimental/memory
-+  experimental/meta
-   experimental/propagate_const
-   experimental/simd
-   experimental/type_traits
 diff --git a/libcxx/include/__algorithm/sort.h b/libcxx/include/__algorithm/sort.h
 index 0a936db78e..5a1a38116e 100644
 --- a/libcxx/include/__algorithm/sort.h
@@ -23140,18 +23701,6 @@ index 51b5b95ade..1e932a1b3a 100644
  #if _LIBCPP_STD_VER >= 20
  [[nodiscard]] _LIBCPP_HIDE_FROM_ABI inline constexpr bool is_constant_evaluated() noexcept {
    return __builtin_is_constant_evaluated();
-diff --git a/libcxx/include/module.modulemap.in b/libcxx/include/module.modulemap.in
-index 39b4e0bb98..6dd45b8f16 100644
---- a/libcxx/include/module.modulemap.in
-+++ b/libcxx/include/module.modulemap.in
-@@ -2299,6 +2299,7 @@ module std {
-   module experimental {
-     module iterator           { header "experimental/iterator" }
-     module memory             { header "experimental/memory" }
-+    module meta               { textual header "experimental/meta" }
-     module propagate_const    { header "experimental/propagate_const" }
-     module type_traits        { header "experimental/type_traits" }
-     module utility            { header "experimental/utility" }
 diff --git a/libcxx/modules/CMakeLists.txt b/libcxx/modules/CMakeLists.txt
 index 6486bcfce3..573c2d6017 100644
 --- a/libcxx/modules/CMakeLists.txt
@@ -23551,6 +24100,20 @@ index 4e49ed8f25..5436d50516 100644
  #endif
    using std::is_signed_v;
    using std::is_standard_layout_v;
+diff --git a/libcxx/test/libcxx/reflection-attributes.compile.pass.cpp b/libcxx/test/libcxx/reflection-attributes.compile.pass.cpp
+new file mode 100644
+index 0000000000..756f612f19
+--- /dev/null
++++ b/libcxx/test/libcxx/reflection-attributes.compile.pass.cpp
+@@ -0,0 +1,8 @@
++// REQUIRES: std-at-least-c++26
++// ADDITIONAL_COMPILE_FLAGS: -freflection -fattribute-reflection
++
++#include <meta>
++
++constexpr auto label = ^^[[vendor::label(R"(a" b)")]];
++static_assert(std::meta::has_attribute(label, ^^[[vendor::label( R"(a" b)" )]]));
++static_assert(!std::meta::has_attribute(label, ^^[[vendor::label(R"(a"b)")]]));
 diff --git a/libcxx/utils/generate_libcxx_cppm_in.py b/libcxx/utils/generate_libcxx_cppm_in.py
 index fac33f7481..33d607729c 100644
 --- a/libcxx/utils/generate_libcxx_cppm_in.py

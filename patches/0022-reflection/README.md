@@ -9,9 +9,8 @@ With `-std=c++26 -freflection`, Clang adds the resource directory's
   Both constant evaluators use the same reflection kinds and normalize
   type sugar while preserving the identity of aliases.
 - Type, expression, member and template splices can defer lookup until
-  instantiation. The AST preserves both the selector and the declaration
-  it names. For example, in `&[:key:]` an editor can navigate from
-  `key` to the selector and from the splice to the field. A member or
+  instantiation. In `&[:key:]`, the AST retains the reference to the
+  selector `key` and the splice's reference to the field. A member or
   template splice whose selector is a pack expands with it, as in
   `(p->[:Fields:] + ...)`.
 - `<type_traits>` provides `std::is_reflection` and `std::is_consteval_only`
