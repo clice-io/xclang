@@ -18,22 +18,31 @@ With `-std=c++26 -freflection`, Clang adds the resource directory's
 - `<meta>` exposes queries for types, declarations, layout and access.
   A `consteval` block can enumerate fields, substitute their types into a
   template and pass the resulting member descriptions to
-  `define_aggregate` to complete a forward declaration.
+  `define_aggregate` to complete a forward declaration. Each description
+  needs a name or a bit-field width. The name `"_"` may repeat.
+  A generated union with a non-trivially destructible alternative has an
+  empty destructor, leaving destruction of the active member to its owner.
+  For closures, `members_of` lists the call operator or its template and
+  the unnamed capture fields, subject to the requested access context.
 - An argument of type `std::meta::info` makes `std::meta` an associated
   namespace, through `std::meta::operators`, so `members_of(^^T, ctx)`
   resolves unqualified. Pointers, arrays, functions and template
   arguments built from `std::meta::info` carry the same association.
-  `reflect_constant` takes `const T&`: it accepts a constant lvalue, and
-  rejects an array, which no longer decays to a pointer.
+  `reflect_constant` takes `const T&` as specified in the
+  [P2996R13 synopsis](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2025/p2996r13.html).
+  The detailed wording in `[meta.reflection.result]` uses a by-value
+  parameter. Clang copies class lvalues for value reflection and rejects
+  array arguments.
 - libc++'s `std` module, built with `-freflection`, includes `<meta>` and
   exports `std::meta` with `std::is_reflection` and
-  `std::is_consteval_only`, so `import std;` is enough to reflect. Built
-  without the option, the module is what it was.
+  `std::is_consteval_only`, so `import std;` is enough to reflect.
 - PCH serialization and AST import preserve reflection operands.
   Both the Itanium and Microsoft manglers encode reflection template
   arguments. On Microsoft targets, xclang uses a custom `$R` encoding.
-  Object reflections retain the path to the subobject, so two equal
-  values at different array indices name distinct specializations.
+  Object reflections preserve the identity of lifetime-extended
+  temporaries and the path to each subobject. Debug information retains
+  specialization names such as `Column<^^Row::amount>` without assigning
+  runtime values to reflections.
 - Use `-freflection-latest` to enable reflection and all five extensions.
   With `-freflection`, select extensions individually with
   `-fparameter-reflection`, `-fannotation-attributes`,
@@ -57,12 +66,9 @@ With `-std=c++26 -freflection`, Clang adds the resource directory's
 - The extensions draw on [Bloomberg's clang-p2996](https://github.com/bloomberg/clang-p2996/tree/9794ab9e4f182e1d97e44a68b944ad364a7d4c9e).
   Both constant evaluators use the same reflection queries and `APValue`
   representation.
-- The Clang tests exercise parsing, constant evaluation, PCH and code
-  generation. The header tests use both constant evaluators.
-- The 23.1.7 build exercises the reflection tests for modules, PCH and
-  constant evaluation. The integration case uses parameter names, default
-  arguments, annotations and field iteration with both constant evaluators
-  through `<meta>` and with the default evaluator through `import std;`.
+- The Clang tests exercise parsing, constant evaluation, PCH, module
+  visibility, definition matching and code generation. Both constant
+  evaluators handle `<meta>` and `import std;` in the 23.1.7 build.
   Unscoped enumerators retain their enclosing namespace membership.
-  A default-initialized scalar reflection follows the usual scalar rules.
-  Use `std::meta::info{}` for a null reflection.
+  Default-initializing `std::meta::info` produces a null reflection, including
+  for array elements and class members.
