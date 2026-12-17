@@ -7,7 +7,10 @@ With `-std=c++26 -freflection`, Clang adds the resource directory's
 
 - `^^` preserves the written operand and its source range for visitors.
   Both constant evaluators use the same reflection kinds and normalize
-  type sugar while preserving the identity of aliases.
+  type sugar while preserving the identity of aliases. Qualify non-static
+  member functions as `^^S::f`, including inside `S`. The
+  [address-of rule](https://cplusplus.github.io/CWG/issues/3166.html)
+  allows the selected function to be deleted.
 - Type, expression, member and template splices can defer lookup until
   instantiation. In `&[:key:]`, the AST retains the reference to the
   selector `key` and the splice's reference to the field. A member or
@@ -15,6 +18,8 @@ With `-std=c++26 -freflection`, Clang adds the resource directory's
   `(p->[:Fields:] + ...)`.
 - `<type_traits>` provides `std::is_reflection` and `std::is_consteval_only`
   independently of `<meta>`. A reflection is a fundamental scalar type.
+  A pointer to member `T C::*` is consteval-only if either `T` or `C`
+  is [consteval-only](https://cplusplus.github.io/CWG/issues/3101.html).
 - `<meta>` exposes queries for types, declarations, layout and access.
   A `consteval` block can enumerate fields, substitute their types into a
   template and pass the resulting member descriptions to
@@ -24,6 +29,12 @@ With `-std=c++26 -freflection`, Clang adds the resource directory's
   empty destructor, leaving destruction of the active member to its owner.
   For closures, `members_of` lists the call operator or its template and
   the unnamed capture fields, subject to the requested access context.
+  Using an inherited constructor leaves the derived class's member list
+  unchanged.
+- For a data member description, `size_of` and `alignment_of` follow the
+  [C++26 layout wording](https://eel.is/c++draft/meta.reflection.layout).
+  They accept ordinary members. Use `bit_size_of` for bit-fields. This
+  corrects the reversed width condition on `size_of` in P2996R13.
 - An argument of type `std::meta::info` makes `std::meta` an associated
   namespace, through `std::meta::operators`, so `members_of(^^T, ctx)`
   resolves unqualified. Pointers, arrays, functions and template
@@ -43,17 +54,18 @@ With `-std=c++26 -freflection`, Clang adds the resource directory's
   temporaries and the path to each subobject. Debug information retains
   specialization names such as `Column<^^Row::amount>` without assigning
   runtime values to reflections.
-- Use `-freflection-latest` to enable reflection and all five extensions.
+- Use `-freflection-latest` to enable reflection and all extensions.
   With `-freflection`, select extensions individually with
   `-fparameter-reflection`, `-fannotation-attributes`,
   `-fattribute-reflection`, `-fentity-proxy-reflection` and
   `-fexpansion-statements`. The same options apply when building the
   `std` module and compiling its importers.
-- `reflect_invoke` evaluates a call from reflected arguments.
-  `define_enum` and `define_unscoped_enum` complete forward declarations.
-  `std::define_static_array` materializes a range for use in `template for`.
-  `std::define_encoded_static_string` converts UTF-8 to the requested
-  character type.
+- `-freflection` includes `std::define_static_array`, `std::define_static_string`
+  and [`std::meta::is_structural_type`](https://wg21.link/P3856R8).
+  `-freflection-latest` also exposes `reflect_invoke`, `is_trivial_type`,
+  `is_access_specified`, `std::define_encoded_static_string` and the
+  enumeration builders `enumerator_spec`, `define_enum` and
+  `define_unscoped_enum` through both `<meta>` and `import std;`.
 
 - Upstream: [#190356](https://github.com/llvm/llvm-project/pull/190356),
   [#211653](https://github.com/llvm/llvm-project/pull/211653),

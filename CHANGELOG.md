@@ -16,8 +16,8 @@ the [patches](docs/en/reference/patches.md) of its tag.
   and libc++'s `std` module built with `-freflection` exports `std::meta`:
   `import std;` replaces `#include <meta>`. Use `-freflection-latest` to
   enable parameter reflection, annotations, attribute reflection, entity
-  proxies and `template for`. The `<meta>` APIs also support invoking
-  reflected functions and defining enumerations.
+  proxies, `template for`, calls through reflected functions and
+  enumeration generation.
 
 ## [23.1.7.1](https://github.com/clice-io/xclang/releases/tag/23.1.7.1) — 2026-12-06
 
