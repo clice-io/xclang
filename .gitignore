@@ -31,3 +31,4 @@ node_modules/
 /examples/cargo/target/
 /examples/debug-symbols/tool-lines*
 /.cache/
+.claude/
