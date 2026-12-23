@@ -8,6 +8,17 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
+- **LLVM 23.1.8.** Among its fixes: `std::vector::insert_range` with a sized
+  input range when not reallocating (llvm/llvm-project#229763) and deployment
+  target availability for Apple targets (llvm/llvm-project#249040); clang
+  profiling variable templates found through using-declarations by declaration
+  (llvm/llvm-project#249391); and codegen and optimizer fixes in X86
+  (llvm/llvm-project#238829, llvm/llvm-project#242973), AArch64
+  (llvm/llvm-project#235446), SLPVectorizer (llvm/llvm-project#243246),
+  InstCombine (llvm/llvm-project#202482), MachineSink
+  (llvm/llvm-project#224812) and PrologEpilogInserter
+  (llvm/llvm-project#214147).
+
 ## [23.1.7.1](https://github.com/clice-io/xclang/releases/tag/23.1.7.1) — 2026-12-06
 
 Built by 23.1.6.2.
