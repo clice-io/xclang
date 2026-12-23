@@ -1986,21 +1986,21 @@
  "macos": {
   "packages": [
    {
-    "sdk": "27.2",
-    "product": "142-50405",
-    "posted": "2026-10-29",
-    "url": "https://swcdn.apple.com/content/downloads/53/49/142-50405-A_WOBLDDXP4W/wk3d2yw94ir1jieuddcu9b9tffxrb09bq8/CLTools_macOSNMOS_SDK.pkg",
-    "size": 71479724,
-    "sha256": "1eb5196e069ad6e0abde1d750d967b7ea58f5b97f179dbf07aee2d00ca6c813e",
-    "content": "96365216303ffbb0f6b542e3cf4af59a4688c75e918bc6d78dbfccbd16e61103"
+    "sdk": "27.3",
+    "product": "142-28105",
+    "posted": "2026-12-14",
+    "url": "https://swcdn.apple.com/content/downloads/08/36/142-28105-A_F0FG4R1Z8A/izhlhjech0hbdntjjczgxtbxekul3hbw4l/CLTools_macOSNMOS_SDK.pkg",
+    "size": 72008211,
+    "sha256": "c83c0a30f02c70b1b36bc0b82aa8216ae8e0fb51fd768ce09072d7a1d4b356ec",
+    "content": "c8e6dd3d6b8771211774ad65915706fe3929b5e1b212b9842a4b91a018578a11"
    },
    {
     "sdk": "26.5",
-    "product": "142-50405",
-    "posted": "2026-10-29",
-    "url": "https://swcdn.apple.com/content/downloads/53/49/142-50405-A_WOBLDDXP4W/wk3d2yw94ir1jieuddcu9b9tffxrb09bq8/CLTools_macOSLMOS_SDK.pkg",
-    "size": 61624678,
-    "sha256": "bc5740627396f791c6cb85556598d48f9d6b3d25f1cec0aa6927fd34881e7c6f",
+    "product": "142-28105",
+    "posted": "2026-12-14",
+    "url": "https://swcdn.apple.com/content/downloads/08/36/142-28105-A_F0FG4R1Z8A/izhlhjech0hbdntjjczgxtbxekul3hbw4l/CLTools_macOSLMOS_SDK.pkg",
+    "size": 61633642,
+    "sha256": "66a9f690e2920f16ecde0b28f718285f577d69ec3fac1f40d4e9ac2d4cb3c04d",
     "content": "550f770754153d736b5589689515ff02b4e460169a4fa37a5308533b29ae1250"
    },
    {
@@ -2257,10 +2257,10 @@
     "macos-26-large"
    ],
    "readme": "https://github.com/actions/runner-images/blob/main/images/macos/macos-26-Readme.md",
-   "image-version": "20260824.0517.1",
+   "image-version": "20261215.0952.1",
    "xcode": "26.6",
    "sdk": "26.5",
-   "read": "2026-10-04"
+   "read": "2026-12-23"
   },
   "macOS-26-arm64": {
    "image": "macOS-26-arm64",
@@ -2270,10 +2270,10 @@
     "macos-26-xlarge"
    ],
    "readme": "https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md",
-   "image-version": "20261130.0538.1",
+   "image-version": "20261215.0569.1",
    "xcode": "26.6",
    "sdk": "26.5",
-   "read": "2026-12-06"
+   "read": "2026-12-23"
   },
   "macOS-15": {
    "image": "macOS-15",
@@ -2282,10 +2282,10 @@
     "macos-15-intel"
    ],
    "readme": "https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md",
-   "image-version": "20260824.0482.1",
+   "image-version": "20261215.0925.1",
    "xcode": "16.4",
    "sdk": "15.5",
-   "read": "2026-10-04"
+   "read": "2026-12-23"
   },
   "macOS-15-arm64": {
    "image": "macOS-15-arm64",
@@ -2294,10 +2294,10 @@
     "macos-15-xlarge"
    ],
    "readme": "https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md",
-   "image-version": "20261130.0572.1",
+   "image-version": "20261215.0602.1",
    "xcode": "16.4",
    "sdk": "15.5",
-   "read": "2026-12-06"
+   "read": "2026-12-23"
   },
   "windows-2025-vs2026": {
    "image": "windows-2025-vs2026",
@@ -2307,11 +2307,11 @@
     "windows-2025-vs2026"
    ],
    "readme": "https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md",
-   "image-version": "20261123.321.1",
-   "visual-studio": "2026 18.12.12412.261",
+   "image-version": "20261213.340.1",
+   "visual-studio": "2026 18.13.12503.80",
    "msvc": "14.52",
    "sdk": "10.0.26100.9457",
-   "read": "2026-11-29"
+   "read": "2026-12-23"
   },
   "windows-2022": {
    "image": "windows-2022",
@@ -2319,11 +2319,11 @@
     "windows-2022"
    ],
    "readme": "https://github.com/actions/runner-images/blob/main/images/windows/Windows2022-Readme.md",
-   "image-version": "20261123.376.1",
-   "visual-studio": "2022 17.14.37906.3",
+   "image-version": "20261213.394.1",
+   "visual-studio": "2022 17.14.37930.15",
    "msvc": "14.44.17.14",
    "sdk": "10.0.26100.9457",
-   "read": "2026-11-29"
+   "read": "2026-12-23"
   },
   "windows-11-vs2026-arm64": {
    "image": "windows-11-vs2026-arm64",
@@ -2332,11 +2332,11 @@
     "windows-11-vs2026-arm"
    ],
    "readme": "https://github.com/actions/runner-images/blob/main/images/windows/Windows11-VS2026-Arm64-Readme.md",
-   "image-version": "20261123.225.2",
-   "visual-studio": "2026 18.12.12412.261",
+   "image-version": "20261213.244.1",
+   "visual-studio": "2026 18.13.12503.80",
    "msvc": "14.52",
    "sdk": "10.0.26100.9457",
-   "read": "2026-11-29"
+   "read": "2026-12-23"
   }
  }
 }
