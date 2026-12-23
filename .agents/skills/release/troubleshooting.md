@@ -130,6 +130,7 @@ archives drafts on it as it is (`the run's commit is the module commit of
 | line | do |
 |---|---|
 | `rebuild`: `::error::the second full build did not start` | dispatch it by hand: `gh workflow run release.yml -R clice-io/xclang --ref release/<v> -f stages=runtimes,toolchain,asan,package,test -f profile-run=<run> -f repack-of=<run> -f revision=<n>` |
+| its `test / repack (<host>)`: `no artifact matches any of the names or patterns provided` | the second full build finished packaging the host before the first run uploaded its `dist-<host>` artifact (seen on 23.1.8.1, runs 51345372228 vs 51333868599; `test-archives.yml` now waits for `dist-<host>` while the first run is still active). On an older workflow, `gh run rerun <run> --failed` once the first run's package stage finishes |
 | its `test / repack (<host>)` lists members that differ | reproducibility is verified, not guaranteed: the release goes on, never held for it. An issue of the board's ci module for each cause (the two runs, the members, what differs: `llvm-readobj --file-headers`, `--coff-debug-directory`, `llvm-objdump -d` of both), and ykiko told with the draft. Known: the MinGW x64 ASan DLL's link time (ci/11-12#3, fixed for 23.1.5.2), `llvm.exe`'s PDB GUID, `TypeLoc.cpp.obj`'s PHI order in libclangAST.a (llvm-upstream 11-12#2) |
 
 ## The release pull request

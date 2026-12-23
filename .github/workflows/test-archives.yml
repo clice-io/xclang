@@ -146,6 +146,17 @@ jobs:
         run: |
           mkdir previous
           if [[ "${{ inputs.repack-of }}" =~ ^[0-9]+$ ]]; then
+            # The second full build runs alongside the first after train and
+            # can finish packaging a host before the first uploads its
+            # dist-<host> artifact; wait while the first run is still active.
+            for _ in $(seq 120); do
+              count=$(node tests/lib/retry.ts gh api "repos/$GITHUB_REPOSITORY/actions/runs/${{ inputs.repack-of }}/artifacts?name=dist-${{ matrix.host }}" -q '.total_count')
+              [[ "$count" -gt 0 ]] && break
+              status=$(node tests/lib/retry.ts gh api "repos/$GITHUB_REPOSITORY/actions/runs/${{ inputs.repack-of }}" -q '.status')
+              [[ "$status" == "completed" ]] && break
+              echo "waiting for dist-${{ matrix.host }} from run ${{ inputs.repack-of }} (status: $status)"
+              sleep 30
+            done
             node tests/lib/retry.ts gh run download "${{ inputs.repack-of }}" -R "$GITHUB_REPOSITORY" -n "dist-${{ matrix.host }}" -D previous
             exit 0
           fi
