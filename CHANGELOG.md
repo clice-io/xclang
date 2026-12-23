@@ -8,6 +8,10 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
+## [23.1.8.1](https://github.com/clice-io/xclang/releases/tag/23.1.8.1) — 2026-12-23
+
+Built by 23.1.7.1.
+
 - **LLVM 23.1.8.** Among its fixes: `std::vector::insert_range` with a sized
   input range when not reallocating (llvm/llvm-project#229763) and deployment
   target availability for Apple targets (llvm/llvm-project#249040); clang
@@ -18,6 +22,10 @@ the [patches](docs/en/reference/patches.md) of its tag.
   InstCombine (llvm/llvm-project#202482), MachineSink
   (llvm/llvm-project#224812) and PrologEpilogInserter
   (llvm/llvm-project#214147).
+- **Vendor SDKs: the version table of 12-23**: macOS SDK 27.3 replacing 27.2
+  (Apple package 142-28105, which also replaces 26.5's package with the same
+  SDK content), and the presets of GitHub's runner images now (Visual Studio
+  2026 18.13.12503.80, Visual Studio 2022 17.14.37930.15).
 
 ## [23.1.7.1](https://github.com/clice-io/xclang/releases/tag/23.1.7.1) — 2026-12-06
 
