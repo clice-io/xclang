@@ -21,5 +21,5 @@ the SDK's in the link. A user's `-L` stays after them.
   compiles against 23.1.2's headers. The smoke test links and runs a program
   dividing `__int128`s, and one with `-fsanitize=undefined`, for the MSVC
   target on Windows hosts without a fetched SDK. Applies to 23.1.3, 23.1.5,
-  23.1.6 and 23.1.7 with `patch -F0` after the patches before it; 23.1.3 to
-  23.1.7 changed none of its files.
+  23.1.6, 23.1.7 and 23.1.8 with `patch -F0` after the patches before it;
+  23.1.3 to 23.1.8 changed none of its files.

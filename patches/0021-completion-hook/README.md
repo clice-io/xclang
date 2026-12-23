@@ -13,7 +13,7 @@ that the next case is clice's code:
 - `CodeCompletionHook` (clang/include/clang/Sema/SemaCodeCompletion.h) has
   a virtual member function for each entry point of `SemaCodeCompletion`,
   the `CodeComplete*` and `Produce*SignatureHelp` functions the parser
-  calls (65 in LLVM 23.1.7), of the same name, taking the `Sema` and the
+  calls (65 in LLVM 23.1.8), of the same name, taking the `Sema` and the
   entry point's parameters, and for `Produce*SignatureHelp` the
   `QualType &` they return. Each entry point starts by calling it; true
   means the hook has produced the results, and Sema does nothing more. All
@@ -58,8 +58,8 @@ start with its call.
   LLVM uses.
 - From: written here, after clice's prototype of 2026-12-01.
 - Checked: regenerated against 23.1.7 after dropping 0002 and 0003; applies
-  to 23.1.7 with `patch -F0` after the patches before it; `hook.ts` passes
-  (23.1.7 changed none of its files). tests/libclang (`completion.cpp`)
+  to 23.1.7 and 23.1.8 with `patch -F0` after the patches before it; `hook.ts`
+  passes (23.1.7 and 23.1.8 changed none of its files). tests/libclang (`completion.cpp`)
   completes through a hook: one that produces the results of a member access
   replaces Sema's, one that leaves an ordinary name to Sema has Sema's, and
   the type it gives `f({.x = 1, .^})` from the overloads, asked before the
