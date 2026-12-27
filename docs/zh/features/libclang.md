@@ -1,6 +1,6 @@
 # libclang 与选项表
 
-面向基于 `clang` 与 LLVM 构建的工具，例如 [clice](https://github.com/clice-io/clice) 与 [catter](https://github.com/clice-io/catter)。在本文档中，*libclang* 指 `clang`、`clang-tidy` 与 LLVM 的 C++ 静态库及头文件，而非仅指 `libclang` C API。每个版本都会为全部八个主机平台发布采用与 xclang 自身的 `clang` 同一份 PGO profile 编译的 ThinLTO bitcode 版 `libclang`（配合 `XCLANG_THINLTO_CACHE` 可在几秒内完成增量链接），同时提供面向 Linux `x86_64` 与 macOS `arm64` 的带 ASan 插桩的 `libclang` 构建，以及包含 TableGen 驱动选项表的 `llvm-option-inc`。
+面向基于 `clang` 与 LLVM 构建的工具，例如 [clice](https://github.com/clice-io/clice) 与 [catter](https://github.com/clice-io/catter)。在本文档中，*libclang* 指 `clang`、`clang-tidy`、`clang-include-cleaner` 与 LLVM 的 C++ 静态库及头文件，而非仅指 `libclang` C API。每个版本都会为全部八个主机平台发布采用与 xclang 自身的 `clang` 同一份 PGO profile 编译的 ThinLTO bitcode 版 `libclang`（配合 `XCLANG_THINLTO_CACHE` 可在几秒内完成增量链接），同时提供面向 Linux `x86_64` 与 macOS `arm64` 的带 ASan 插桩的 `libclang` 构建，以及包含 TableGen 驱动选项表的 `llvm-option-inc`。
 
 ## 用法
 
@@ -253,6 +253,7 @@ bazel run //:options
 | `zlib`、`zstd` | LLVM 链接的静态压缩库，可通过同一个 `CMAKE_PREFIX_PATH` 找到 |
 | 资源目录 | `lib/clang/<major>`：`clang` 的内置头文件与 `compiler-rt` 头文件（`sanitizer/`、`fuzzer/` 等） |
 | `clang-tidy` | 头文件与 `clang-tidy/clang-tidy-config.h`（配置时未开启静态分析器与基于查询的检查项） |
+| `clang-include-cleaner` | `clang-include-cleaner/*.h` 公开头文件与 `clangIncludeCleaner` 库 |
 | 所有目标平台的 MC 层 | 全部 LLVM 目标平台的 `TargetInfo`、MC 描述、汇编解析器与反汇编器 |
 | 不含代码生成器 | 不包含 `InitializeAllTargets()`、`InitializeAllAsmPrinters()` 与 `InitializeNativeTarget()` |
 | `llvm_unreachable` 直接终止 | `LLVM_UNREACHABLE_OPTIMIZE` 关闭：执行到 `llvm_unreachable` 时程序立即停止。库里如此；工具自己的代码定义 `NDEBUG` 并基于这些头文件编译时，通过 `llvm/Config/llvm-config.h` 也如此；不定义 `NDEBUG` 时（ASan 构建即是），它打印消息后中止 |

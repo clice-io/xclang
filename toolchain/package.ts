@@ -5,8 +5,11 @@
 ///                                the runtimes' sources in libc++/src
 ///                                (toolchain/runtimes-src.ts), and the CMake
 ///                                package in lib/cmake/xclang
-///   libclang-<version>-<host>    work/out/libclang-<host>
-///   libclang-<version>-<host>-asan  work/out/libclang-<host>-asan, if built
+///   libclang-<version>-<host>    work/out/libclang-<host>, with
+///                                clang-include-cleaner's public headers
+///                                from the pinned llvm-project source
+///   libclang-<version>-<host>-asan  work/out/libclang-<host>-asan, if built,
+///                                   with the same headers
 ///   llvm-option-inc-<version>    Linux x64 only: clang's, lld's, llvm-lib's
 ///                                and llvm-dlltool's option tables
 ///
@@ -44,7 +47,7 @@ const dist = path.join(common.WORK, "dist");
 fs.mkdirSync(dist, { recursive: true });
 
 const date = licenses.sourceDate();
-const llvmLibraries = "LLVM's and clang's libraries and headers (clang-tidy's too), clang's resource headers";
+const llvmLibraries = "LLVM's and clang's libraries and headers (clang-tidy's and clang-include-cleaner's too), clang's resource headers";
 const libclangLicenses = async () => [
   licenses.xclang(version, "xclang's build of it, and lib/cmake/xclang"),
   await licenses.llvmProject(llvmLibraries),
@@ -153,15 +156,40 @@ if (host.triple === "x86_64-unknown-linux-gnu") {
   archive(dir, `llvm-option-inc-${version}`);
 }
 
-for (const variant of ["", "-asan"]) {
+/// clang-include-cleaner's public headers, which LLVM's CMake does not
+/// install even though libclangIncludeCleaner.a is built and exported:
+/// pure static headers from the pinned llvm-project archive, unpacked once
+/// and copied into every libclang variant (repacks and full rebuilds alike).
+const INCLUDE_CLEANER_HEADERS = ["Analysis.h", "IncludeSpeller.h", "Record.h", "Types.h"];
+
+async function includeCleanerHeaders(): Promise<string> {
+  const stage = path.join(common.WORK, "package", host.triple, "include-cleaner");
+  fs.rmSync(stage, { recursive: true, force: true });
+  fs.mkdirSync(stage, { recursive: true });
+  const archive = await common.fetchSource("llvm-project");
+  const top = `llvm-project-${common.LLVM_VERSION}.src`;
+  const tar = process.platform === "win32" ? "C:\\Windows\\System32\\tar.exe" : "tar";
+  common.run(tar, [
+    "-xf", archive, "-C", stage, "--strip-components=4",
+    `${top}/clang-tools-extra/include-cleaner/include/clang-include-cleaner`,
+  ]);
+  const headers = path.join(stage, "clang-include-cleaner");
+  const missing = INCLUDE_CLEANER_HEADERS.filter((h) => !fs.existsSync(path.join(headers, h)));
+  if (missing.length) common.fail(`clang-include-cleaner headers missing from llvm-project: ${missing.join(", ")}`);
+  return headers;
+}
+
+const libclangVariants = ["", "-asan"].filter((v) => fs.existsSync(path.join(out, `libclang-${host.triple}${v}`)));
+const includeCleaner = libclangVariants.length ? await includeCleanerHeaders() : undefined;
+for (const variant of libclangVariants) {
   const libclang = path.join(out, `libclang-${host.triple}${variant}`);
-  if (!fs.existsSync(libclang)) continue;
   for (const config of ["lib/cmake/llvm/LLVMConfig.cmake", "lib/cmake/clang/ClangConfig.cmake"]) {
     if (!fs.existsSync(path.join(libclang, config))) common.fail(`no ${config} in ${libclang}`);
   }
   const dir = path.join(common.WORK, "package", host.triple, `libclang${variant}`);
   fs.rmSync(dir, { recursive: true, force: true });
   common.copyTree(libclang, dir);
+  common.copyTree(includeCleaner!, path.join(dir, "include", "clang-include-cleaner"));
   licenses.write(dir, `libclang-${version}-${host.triple}${variant}`, version, await libclangLicenses(), date);
   archive(dir, `libclang-${version}-${host.triple}${variant}`);
 }

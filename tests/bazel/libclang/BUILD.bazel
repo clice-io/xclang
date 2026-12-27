@@ -49,6 +49,24 @@ cc_test(
     ],
 )
 
+# clang-include-cleaner's public headers and library, in archives that carry
+# them (from 23.1.8.2: tests/bazel/bazel.ts runs it for those).
+cc_test(
+    name = "include_cleaner_test",
+    srcs = ["include_cleaner.cpp"],
+    copts = ["-fno-rtti"],
+    tags = ["manual"],
+    deps = [
+        "@libclang//:LLVMSupport",
+        "@libclang//:clangAST",
+        "@libclang//:clangBasic",
+        "@libclang//:clangFormat",
+        "@libclang//:clangIncludeCleaner",
+        "@libclang//:clangLex",
+        "@libclang//:clangToolingInclusionsStdlib",
+    ],
+)
+
 # The ASan build with assertions, published for Linux x64 (glibc) and macOS
 # arm64.
 cc_test(

@@ -3,12 +3,13 @@
 For tools built on `clang` and LLVM, such as
 [clice](https://github.com/clice-io/clice) and
 [catter](https://github.com/clice-io/catter). In these docs, *libclang* refers
-to the static C++ libraries and headers of `clang`, `clang-tidy` and LLVM, not
-only the `libclang` C API. Every release publishes `libclang` for all eight hosts
-as ThinLTO bitcode compiled with the same PGO profile as xclang's `clang`,
-paired with `XCLANG_THINLTO_CACHE` so incremental links finish in seconds, an
-ASan-instrumented `libclang` build for Linux `x86_64` and macOS `arm64`, and
-`llvm-option-inc` containing the TableGen driver option tables.
+to the static C++ libraries and headers of `clang`, `clang-tidy`,
+`clang-include-cleaner` and LLVM, not only the `libclang` C API. Every release
+publishes `libclang` for all eight hosts as ThinLTO bitcode compiled with the
+same PGO profile as xclang's `clang`, paired with `XCLANG_THINLTO_CACHE` so
+incremental links finish in seconds, an ASan-instrumented `libclang` build for
+Linux `x86_64` and macOS `arm64`, and `llvm-option-inc` containing the TableGen
+driver option tables.
 
 ## Usage
 
@@ -325,6 +326,7 @@ tool does not use:
 | `zlib`, `zstd` | static compression libraries linked by LLVM, found via the same `CMAKE_PREFIX_PATH` |
 | Resource directory | `lib/clang/<major>`: `clang`'s built-in headers and `compiler-rt` headers (`sanitizer/`, `fuzzer/`, ...) |
 | `clang-tidy` | headers and `clang-tidy/clang-tidy-config.h` (configured without the static analyzer or query-based checks) |
+| `clang-include-cleaner` | public headers (`clang-include-cleaner/*.h`) alongside `clangIncludeCleaner` |
 | Every target's MC layer | `TargetInfo`, MC descriptions, assembly parser and disassembler for all LLVM targets |
 | No code generators | `InitializeAllTargets()`, `InitializeAllAsmPrinters()` and `InitializeNativeTarget()` are not included |
 | `llvm_unreachable` traps | `LLVM_UNREACHABLE_OPTIMIZE` is off: an `llvm_unreachable` that is reached stops the program, in the libraries and, through `llvm/Config/llvm-config.h`, in a tool's own code compiled with `NDEBUG` against them; without `NDEBUG`, as in the ASan build, it prints its message and aborts |
