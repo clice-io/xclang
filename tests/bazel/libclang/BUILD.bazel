@@ -50,11 +50,18 @@ cc_test(
 )
 
 # clang-include-cleaner's public headers and library, in archives that carry
-# them (from 23.1.8.2: tests/bazel/bazel.ts runs it for those).
+# them (from 23.1.8.2: tests/bazel/bazel.ts runs it for those). Built with
+# -fno-exceptions alongside -fno-rtti (matching LLVM and clice): on Linux ELF,
+# -fno-rtti with exceptions enabled emits STB_WEAK COMDAT typeinfo for
+# std::length_error (from std::string), which clashes with ASan libc++.a's
+# STB_GLOBAL COMDAT group under --features=asan.
 cc_test(
     name = "include_cleaner_test",
     srcs = ["include_cleaner.cpp"],
-    copts = ["-fno-rtti"],
+    copts = [
+        "-fno-rtti",
+        "-fno-exceptions",
+    ],
     tags = ["manual"],
     deps = [
         "@libclang//:LLVMSupport",
