@@ -8,6 +8,10 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
+## [23.1.8.2](https://github.com/clice-io/xclang/releases/tag/23.1.8.2) — 2026-12-27
+
+The compiler and runtimes are 23.1.8.1's.
+
 - **libclang: `clang-include-cleaner` public headers.** Every `libclang` archive
   (and its ASan build) now includes `include/clang-include-cleaner/`
   (`Analysis.h`, `IncludeSpeller.h`, `Record.h`, `Types.h`) alongside
