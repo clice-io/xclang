@@ -524,6 +524,17 @@ if (!windows) {
     if (!refused) process.stderr.write(`status ${result.status}\n${result.stderr ?? ""}`);
     check(refused, "--features=asan: no ASan libclang for this host's target, and the build says so");
   }
+  /// clang-include-cleaner's public headers and library (from 23.1.8.2):
+  /// built and run against @libclang, and against its ASan build where one
+  /// exists.
+  if (!older(version, "23.1.8.2")) {
+    bazel(workspace, ["test", ...cache, "//libclang:include_cleaner_test"]);
+    check(true, "@libclang//:clangIncludeCleaner: include_cleaner_test passes");
+    if (["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"].includes(host)) {
+      bazel(workspace, ["test", ...cache, "--features=asan", "//libclang:include_cleaner_test"]);
+      check(true, "--features=asan: include_cleaner_test on @libclang passes");
+    }
+  }
 }
 
 /// 12. An optimized macOS program exports nothing: //cpp:exports, whose

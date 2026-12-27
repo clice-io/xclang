@@ -44,6 +44,17 @@ if(XCLANG_COMPLETION_HOOK)
     target_link_libraries(completion PRIVATE clangFrontend clangSema clangParse clangAST clangLex clangBasic LLVMSupport)
 endif()
 
+# clang-include-cleaner's public headers and library, in archives that carry
+# them (from 23.1.8.2: tests/libclang/libclang.ts says which).
+if(XCLANG_INCLUDE_CLEANER)
+    add_executable(include_cleaner include_cleaner.cpp)
+    set_target_properties(include_cleaner PROPERTIES CXX_STANDARD 17)
+    target_compile_options(include_cleaner PRIVATE -fno-rtti)
+    target_include_directories(include_cleaner SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
+    target_link_libraries(include_cleaner PRIVATE
+        clangIncludeCleaner clangAST clangBasic clangFormat clangLex clangToolingInclusionsStdlib LLVMSupport)
+endif()
+
 # Under xclang's CMake package (tests/cmake), its debug symbols too.
 if(COMMAND xclang_debug_symbols)
     target_compile_options(consumer PRIVATE -g)

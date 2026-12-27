@@ -8,6 +8,13 @@ the [patches](docs/en/reference/patches.md) of its tag.
 
 ## Unreleased
 
+- **libclang: `clang-include-cleaner` public headers.** Every `libclang` archive
+  (and its ASan build) now includes `include/clang-include-cleaner/`
+  (`Analysis.h`, `IncludeSpeller.h`, `Record.h`, `Types.h`) alongside
+  `libclangIncludeCleaner.a`, which was already built and exported for CMake
+  and Bazel (`@libclang//:clangIncludeCleaner`)
+  ([libclang](docs/en/features/libclang.md#what-the-archive-contains)).
+
 ## [23.1.8.1](https://github.com/clice-io/xclang/releases/tag/23.1.8.1) — 2026-12-23
 
 Built by 23.1.7.1.

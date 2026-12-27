@@ -11,7 +11,8 @@
 /// the sha256 of its bytes. Only what toolchain/package.ts writes from the
 /// checkout may differ: the config files, the CMake package, the xclang
 /// command, the license notices, the runtimes' sources (libc++/src,
-/// from the pinned LLVM source and patches/) and where libc++abi's headers
+/// from the pinned LLVM source and patches/), clang-include-cleaner's
+/// static headers in libclang, and where libc++abi's headers
 /// are (common.shareHeaders). Any other file that differs, comes or
 /// goes fails the check; the programs, libraries and headers are the
 /// earlier release's, byte for byte. Archives of the same version on both
@@ -40,6 +41,9 @@ const PACKAGING = [
   /^libc\+\+\/src(\/|$)/,
   // libc++abi's headers, the MSVC targets' no longer (common.shareHeaders).
   /^libc\+\+\/include\/([^/]+\/)?c\+\+\/v1\/(cxxabi\.h|__cxxabi_config\.h)$/,
+  // clang-include-cleaner's static headers, copied from the pinned LLVM
+  // source into libclang by toolchain/package.ts.
+  /^include\/clang-include-cleaner(\/|$)/,
 ];
 
 /// xclang-<version>-<host>.tar.xz and the like, keyed by the name without

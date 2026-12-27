@@ -45,14 +45,24 @@ const tidy = spawnSync(path.join(tree, "bin", `clang++${exe}`),
 if (tidy.status !== 0) common.fail(`clang-tidy's headers do not compile:\n${tidy.stderr}`);
 
 /// Code completion through a CodeCompletionHook (patches/0021), from
-/// 23.1.6.2.
+/// 23.1.6.2; clang-include-cleaner's public headers and library, from
+/// 23.1.8.2.
 const hook = since("23.1.6.2");
+const includeCleaner = since("23.1.8.2");
+if (includeCleaner) {
+  for (const header of ["Analysis.h", "IncludeSpeller.h", "Record.h", "Types.h"]) {
+    if (!fs.existsSync(path.join(libclang, "include", "clang-include-cleaner", header))) {
+      common.fail(`libclang has no include/clang-include-cleaner/${header}`);
+    }
+  }
+}
 common.run("cmake", [
   "-G", "Ninja", "-S", path.join(common.ROOT, "tests", "libclang"), "-B", build,
   "-DCMAKE_BUILD_TYPE=Release",
   `-DCMAKE_CXX_COMPILER=${path.join(tree, "bin", `clang++${exe}`)}`,
   `-DCMAKE_PREFIX_PATH=${libclang}`,
   `-DXCLANG_COMPLETION_HOOK=${hook ? "ON" : "OFF"}`,
+  `-DXCLANG_INCLUDE_CLEANER=${includeCleaner ? "ON" : "OFF"}`,
 ]);
 common.run("cmake", ["--build", build]);
 const result = spawnSync(path.join(build, `consumer${exe}`), [], { encoding: "utf8" });
@@ -79,6 +89,25 @@ if (hook) {
   const lines = (completion.stdout ?? "").split(/\r?\n/);
   if (completion.status !== 0 || want.some((line) => !lines.includes(line))) {
     common.fail(`code completion through the hook did not give:\n${want.join("\n")}`);
+  }
+}
+
+/// clang-include-cleaner's public headers compile and link against
+/// libclangIncludeCleaner.a, exercising Record, Analysis, IncludeSpeller and
+/// Types.
+if (includeCleaner) {
+  const cleaner = spawnSync(path.join(build, `include_cleaner${exe}`), [], { encoding: "utf8" });
+  process.stdout.write(cleaner.stdout ?? "");
+  process.stderr.write(cleaner.stderr ?? "");
+  if (
+    cleaner.status !== 0 ||
+    !cleaner.stdout.includes('spelled <vector> physical "macro.h" matched 1 unused 1 walked 1') ||
+    !cleaner.stdout.includes("#include <vector>") ||
+    !cleaner.stdout.includes('#include "kept.h"') ||
+    !cleaner.stdout.includes('#include "macro.h"') ||
+    cleaner.stdout.includes("unused.h")
+  ) {
+    common.fail("clang-include-cleaner did not run as expected");
   }
 }
 
